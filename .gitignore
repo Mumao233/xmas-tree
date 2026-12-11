@@ -9,3 +9,5 @@ node_modules/
 *.sqlite3
 *.db
 backups/
+test-results/
+playwright-report/

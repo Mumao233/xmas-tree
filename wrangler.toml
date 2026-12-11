@@ -6,8 +6,8 @@ compatibility_date = "2026-12-01"
 directory = "./public"
 binding = "ASSETS"
 not_found_handling = "single-page-application"
-# /t/*、/u/* 是私密页面，要由 Worker 加上 noindex / no-store 再返回
-run_worker_first = ["/api/*", "/t/*", "/u/*"]
+# 页面由 Worker 返回：注入统一页脚（含按域名开关的备案信息）；/t/*、/u/* 额外加 noindex / no-store
+run_worker_first = ["/", "/api/*", "/t/*", "/u/*", "/privacy", "/terms", "/report"]
 
 [[d1_databases]]
 binding = "DB"
@@ -38,6 +38,14 @@ DIGEST_RESERVE = "60"
 # 单次 Worker 调用最多用多少次 D1 查询（免费版上限 50，留余量）
 D1_QUERY_BUDGET = "40"
 MAIL_BATCH = "15"
+# 活动结束时间（UTC）。到点后停止接受新树和新留言，定时任务删除全部树、留言、邮箱和邮件记录。
+# 当前值 = 北京时间 2027-01-25 00:00。隐私政策里写的保存期限以它为准，改了这里要同步改 public/privacy.html。
+PURGE_AFTER = "2027-01-24T16:00:00Z"
+# 展示备案号的域名（逗号分隔）。确认 tree.mumao.site 在备案记录覆盖范围内之后再取消注释。
+# 未列出的域名（workers.dev、localhost、预览地址）一律不显示备案号。
+# BEIAN_HOSTS = "tree.mumao.site"
+# 收新举报通知的邮箱（你自己的）。不设置就只能通过 /api/admin/reports 查看。
+# REPORT_NOTIFY_EMAIL = "you@example.com"
 
 # Secrets（用 npx wrangler secret put <NAME> 设置，绝不写进这个文件）：
 #   ALIYUN_ACCESS_KEY_ID      RAM 用户的 AccessKey ID（只授权 dm:SingleSendMail）

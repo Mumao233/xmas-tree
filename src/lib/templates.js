@@ -146,3 +146,22 @@ export function christmasMail({ treeName, messages, treeUrl }) {
   textParts.push(`回到我的圣诞树：${treeUrl}`);
   return { subject, html, text: textParts.join("\n"), tag: "christmas", included };
 }
+
+// ---------- 给运营者：有新举报（不含举报正文，去诊断接口看） ----------
+export function reportNoticeMail({ id, category, treeId, messageId, siteUrl }) {
+  const names = { illegal: "违法违规", harassment: "骚扰辱骂", privacy: "侵犯隐私", contact: "删除数据 / 隐私问题", other: "其他" };
+  const subject = `【圣诞树】新的举报 #${id}：${names[category] || category}`;
+  const lines = [
+    `类型：${names[category] || category}`,
+    `树：${treeId ? `${siteUrl}/t/${treeId}` : "未填写"}`,
+    `留言编号：${messageId ?? "未填写"}`,
+    "",
+    "查看详情：curl -H \"Authorization: Bearer $ADMIN_TOKEN\" " + `${siteUrl}/api/admin/reports`,
+  ];
+  const html = layout({
+    preheader: subject,
+    body: lines.map((l) => `<p style="margin:0 0 6px;word-break:break-all;">${esc(l)}</p>`).join(""),
+    footer: "这封信发给站点运营者。",
+  });
+  return { subject, html, text: lines.join("\n"), tag: "report" };
+}

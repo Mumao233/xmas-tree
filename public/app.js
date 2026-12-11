@@ -21,6 +21,7 @@ function route() {
   if (t) return treePage(t[1]);
   const u = location.pathname.match(/^\/u\/([A-Za-z0-9]{4,16})\/?$/);
   if (u) return unsubscribePage(u[1], new URLSearchParams(location.search).get("s") || "");
+  if (/^\/report\/?$/.test(location.pathname)) return reportPage(new URLSearchParams(location.search));
   return homePage();
 }
 
@@ -63,41 +64,41 @@ function homePage() {
           <label for="name">你的名字</label>
           <input id="name" type="text" maxlength="40" placeholder="会写在你的树上" required>
         </div>
-        <label class="check"><input id="wantEmail" type="checkbox"> <span>留个邮箱（可选）</span></label>
-        <div id="emailField" hidden>
-          <div class="field" style="margin-top:10px">
-            <input id="email" type="email" placeholder="you@example.com" inputmode="email" autocomplete="email">
-          </div>
+        <div class="field">
+          <label for="email">你的邮箱（选填，用于接收主人链接、来信提醒和平安夜拆信邮件）</label>
+          <input id="email" type="email" placeholder="you@example.com" inputmode="email" autocomplete="email">
+        </div>
+        <div id="emailOpts" hidden>
           <label class="check small"><input id="optChristmas" type="checkbox" checked> <span>平安夜 20:00 把所有来信完整寄给我</span></label>
           <label class="check small"><input id="optRealtime" type="checkbox" checked> <span>有人挂球时提醒我（只说是谁、写了多少字，30 分钟内合并成一封）</span></label>
-          <p class="hint">会先发一个验证码。验证之前，这个邮箱收不到任何和树有关的内容。</p>
+          <p class="hint">建好后会给这个邮箱发验证码。验证之前，它收不到任何和树有关的内容。</p>
         </div>
         <div class="error" id="err" role="alert"></div>
         <button class="btn" type="submit">种下我的树 🎄</button>
+        <p class="agree">种树即表示你已阅读并同意 <a href="/terms">使用须知</a> 和 <a href="/privacy">隐私政策</a>（数据存储在境外的 Cloudflare）。</p>
       </form>
       ${mine.length ? `<div class="mytrees"><div class="hint">这台设备上你种过的树：</div>${mine.map((t) => `<a href="/t/${esc(t.id)}">🎄 ${esc(t.name)} 的圣诞树 →</a>`).join("")}</div>` : ""}
     </section>`;
 
-  const wantEmail = $("#wantEmail"), emailField = $("#emailField");
-  wantEmail.onchange = () => { emailField.hidden = !wantEmail.checked; if (wantEmail.checked) $("#email").focus(); };
+  const emailInput = $("#email");
+  emailInput.oninput = () => { $("#emailOpts").hidden = !emailInput.value.trim(); };
 
   $("#create").onsubmit = async (e) => {
     e.preventDefault();
     const btn = $("#create .btn");
     const name = normalizeText($("#name").value);
-    const email = $("#email").value.trim();
+    const email = emailInput.value.trim();
     const err = (m) => ($("#err").textContent = m);
     if (!name) return err("先写上你的名字");
     if (countChars(name) > MAX_NAME) return err(`名字最多 ${MAX_NAME} 个字`);
-    if (wantEmail.checked && !/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(email)) return err("邮箱格式不太对");
-    btn.disabled = true; err("");
-    const { ok, data } = await api("/api/trees", { method: "POST", body: JSON.stringify({ name }) });
-    if (!ok) { btn.disabled = false; return err(data.error || "没种成功，再试一次"); }
+    if (email && !/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(email)) return err("邮箱格式不太对");
+    btn.disabled = true; btn.textContent = "正在种树…"; err("");
+    const opts = { email, christmas: $("#optChristmas").checked, realtime: $("#optRealtime").checked };
+    const { ok, data } = await api("/api/trees", { method: "POST", body: JSON.stringify({ name, ...(email ? opts : {}) }) });
+    if (!ok) { btn.disabled = false; btn.textContent = "种下我的树 🎄"; return err(data.error || "没种成功，再试一次"); }
     store.set(`tk:${data.id}`, data.key);
     store.set("my-trees", [{ id: data.id, name }, ...mine.filter((t) => t.id !== data.id)].slice(0, 10));
-    createdPanel(data.id, data.key, name, wantEmail.checked ? {
-      email, christmas: $("#optChristmas").checked, realtime: $("#optRealtime").checked,
-    } : null);
+    createdPanel(data.id, data.key, name, email ? { ...opts, verification: data.verification } : null);
   };
 }
 
@@ -107,22 +108,52 @@ function createdPanel(id, key, name, emailOpts) {
   $(".card").innerHTML = `
     <div class="ribbon">${esc(name)} 的圣诞树</div>
     <h1 class="title">种好啦 🎉</h1>
-    <p class="sub">把第一个链接发给朋友，第二个自己收好。</p>
+    <div class="save-warning" role="note">
+      <b>请立即保存你的主人链接。它可以让你查看来信动态、管理提醒，并在平安夜打开属于你的圣诞来信。</b>
+      <ul>
+        <li>关掉这个页面前，请确认已经复制或收藏了它。</li>
+        <li>主人链接是最重要的访问凭证，验证邮箱并不能代替它。</li>
+        <li>邮箱只是辅助找回和通知渠道：验证后会收到一封带主人链接的邮件，但不保证一定能恢复权限。</li>
+        <li>链接一旦丢失，恢复能力有限。</li>
+      </ul>
+    </div>
     <div class="linkbox">
-      <div class="k">🎁 分享链接 · 发给朋友挂圣诞球</div>
-      <div class="v">${esc(share)}</div>
-      <button class="btn green" data-copy="${esc(share)}">复制分享链接</button>
+      <div class="k">🎁 公开分享链接</div>
+      <p class="purpose">发给朋友，让他们来挂球。谁拿到都只能挂球，看不到内容。</p>
+      <div class="v" id="shareLink">${esc(share)}</div>
+      <button class="btn green" data-copy="${esc(share)}" data-msg="公开分享链接已复制">复制公开分享链接</button>
     </div>
     <div class="linkbox secret">
-      <div class="k">🔑 主人链接 · 只给自己</div>
-      <div class="v">${esc(owner)}</div>
-      <button class="btn ghost" data-copy="${esc(owner)}">复制主人链接</button>
-      <p class="hint">平安夜 20:00 用它拆信。这台设备已经记住你是主人；换手机或清了浏览器数据，就要靠这个链接。</p>
+      <div class="k">🔑 主人链接（只给自己）</div>
+      <p class="purpose">只自己保存：查看来信动态、邮件设置和平安夜拆信。不要发给任何人。</p>
+      <div class="v" id="ownerLink">${esc(owner)}</div>
+      <button class="btn" id="copyOwner" type="button">复制主人链接</button>
+      <label class="check small saved-check"><input id="savedOwner" type="checkbox"> <span>我已经把主人链接保存好了</span></label>
     </div>
+    <button class="btn gold" id="makeCard" type="button">生成分享图 🖼️</button>
     <div id="verifyBox"></div>
-    <a class="btn" href="/t/${esc(id)}">去看看我的树 →</a>`;
+    <a class="btn ghost" id="goTree" href="/t/${esc(id)}">去看看我的树 →</a>`;
   bindCopy($(".card"));
-  if (emailOpts) emailFlow($("#verifyBox"), { id, key }, emailOpts);
+  $("#copyOwner").onclick = () => { copy(owner, "主人链接已复制，记得存到备忘录或收藏夹"); $("#savedOwner").checked = true; };
+  $("#makeCard").onclick = () => openShareCard({ id, name, ornaments: [] });
+  // 离开页面前，如果还没确认保存过主人链接，提醒一次
+  const warn = (e) => { if (!$("#savedOwner")?.checked) { e.preventDefault(); e.returnValue = ""; } };
+  window.addEventListener("beforeunload", warn);
+  $("#goTree").onclick = (e) => {
+    if (!$("#savedOwner").checked && !confirm("还没确认保存主人链接。这台设备会记住你是主人，但换设备或清理浏览器后就要靠它。继续吗？")) e.preventDefault();
+    else window.removeEventListener("beforeunload", warn);
+  };
+
+  if (emailOpts) {
+    const v = emailOpts.verification;
+    if (v?.sent) verifyStep($("#verifyBox"), { id, key }, emailOpts, v);
+    else {
+      $("#verifyBox").innerHTML = `<div class="linkbox verify"><div class="k">✉️ 邮箱还没验证</div>
+        <p class="hint" style="margin-top:4px">${esc(v?.error || "验证码没发出去")}。树已经建好了，不受影响。</p>
+        <button class="linklike" id="retryVerify" type="button">重新发送验证码</button></div>`;
+      $("#retryVerify").onclick = () => emailFlow($("#verifyBox"), { id, key }, emailOpts);
+    }
+  }
 }
 
 // 邮箱验证组件：发码 → 输入验证码 → 完成。首页和主人设置共用。
@@ -135,9 +166,14 @@ async function emailFlow(box, tree, { email, christmas, realtime }, onDone) {
     box.querySelector("#vmsg").innerHTML = `<span class="error">${esc(start.data.error || "验证码没发出去")}</span>`;
     return;
   }
+  verifyStep(box, tree, { email, christmas, realtime }, start.data, onDone);
+}
+
+function verifyStep(box, tree, opts, sent, onDone) {
+  box.innerHTML = `<div class="linkbox verify"></div>`;
   box.querySelector(".verify").innerHTML = `
     <div class="k">✉️ 验证邮箱</div>
-    <p class="hint" style="margin-top:4px">验证码已发到 <b>${esc(start.data.email)}</b>，10 分钟内有效。没收到的话看看垃圾箱。</p>
+    <p class="hint" style="margin-top:4px">验证码已发到 <b>${esc(sent.email)}</b>，10 分钟内有效。没收到的话看看垃圾箱。</p>
     <div class="code-row">
       <input id="code" type="text" inputmode="numeric" autocomplete="one-time-code" maxlength="6" placeholder="6 位验证码" aria-label="验证码">
       <button class="btn green" id="vbtn" type="button">验证</button>
@@ -145,7 +181,7 @@ async function emailFlow(box, tree, { email, christmas, realtime }, onDone) {
     <div class="error" id="verr" role="alert"></div>
     <button class="linklike" id="resend" type="button" disabled></button>`;
 
-  let left = start.data.cooldown || 60;
+  let left = sent.cooldown || 60;
   const resend = box.querySelector("#resend");
   const tick = () => {
     resend.disabled = left > 0;
@@ -153,7 +189,7 @@ async function emailFlow(box, tree, { email, christmas, realtime }, onDone) {
     if (left-- > 0) setTimeout(tick, 1000);
   };
   tick();
-  resend.onclick = () => emailFlow(box, tree, { email, christmas, realtime }, onDone);
+  resend.onclick = () => emailFlow(box, tree, opts, onDone);
 
   const codeInput = box.querySelector("#code");
   codeInput.focus();
@@ -166,7 +202,7 @@ async function emailFlow(box, tree, { email, christmas, realtime }, onDone) {
     btn.disabled = false;
     if (!r.ok) { box.querySelector("#verr").textContent = r.data.error || "验证没通过"; return; }
     const note = r.data.createdMail === "sent"
-      ? "主人链接也发到了邮箱，丢了可以从邮件里找回。"
+      ? "确认邮件（含分享链接和主人链接）已经发出。它只是备份，主人链接请仍然自己保存好。"
       : "不过确认邮件没发出去，主人链接请自己收好。";
     box.innerHTML = `<div class="linkbox verify ok"><div class="k">✅ 邮箱验证好了</div><p class="hint" style="margin-top:4px">${note}</p></div>`;
     onDone?.(r.data);
@@ -240,13 +276,13 @@ function renderTree(state) {
   app.innerHTML = `
     <div class="scene">
       <svg viewBox="0 0 400 720" role="img" aria-label="${esc(tree.name)} 的圣诞树">${sceneSVG()}<g id="orns"></g></svg>
-      <div class="topbar"><a class="chip" href="/">🎄 种一棵</a>${isOwner ? `<button class="chip" id="mailSettings" type="button">✉️ 邮件</button>` : ""}</div>
+      <div class="topbar"><a class="chip" href="/">🎄 种一棵</a>${isOwner ? `<button class="chip" id="mailSettings" type="button">⚙️ 设置</button>` : ""}</div>
     </div>
     <section class="card">
       <div class="ribbon">${esc(tree.name)} 的圣诞树</div>
       <div id="panel"></div>
     </section>
-    ${isOwner ? `<section class="card letters-card" id="letters"></section>` : `<div class="foot"><a href="/">我也要种一棵 →</a></div>`}`;
+    ${isOwner ? `<section class="card letters-card" id="letters"></section>` : `<div class="foot"><a href="/">我也要种一棵 →</a><span class="dot">·</span><a href="/report?tree=${esc(tree.id)}">举报这棵树</a></div>`}`;
 
   drawOrnaments(state);
   renderPanel(state);
@@ -282,7 +318,7 @@ function renderPanel(state) {
   const panel = $("#panel");
   const n = ornamentList(state).length;
   const remaining = () => tree.unlockAt - (Date.now() + state.offset);
-  const shareBtn = `<button class="btn green" id="share">复制分享链接，叫朋友来挂</button>`;
+  const shareBtn = `<div class="row"><button class="btn green" id="share">复制分享链接</button><button class="btn gold" id="makeCard">生成分享图</button></div>`;
 
   if (role === "owner-open") {
     panel.innerHTML = `
@@ -310,6 +346,7 @@ function renderPanel(state) {
 
   if ($("#hang")) $("#hang").onclick = () => openHang(state);
   if ($("#share")) $("#share").onclick = () => copy(`${location.origin}/t/${tree.id}`, "分享链接已复制");
+  if ($("#makeCard")) $("#makeCard").onclick = () => openShareCard({ id: tree.id, name: tree.name, ornaments: ornamentList(state) });
 
   const tick = async () => {
     const ms = remaining();
@@ -460,6 +497,7 @@ function openHang(state) {
       </div>
       <div class="error" id="herr" role="alert"></div>
       <button class="btn" type="submit">挂上去 🎄</button>
+      <p class="agree">提交即表示你已阅读并同意 <a href="/terms" target="_blank">使用须知</a> 和 <a href="/privacy" target="_blank">隐私政策</a>。请不要写下别人的个人信息。</p>
     </form>`);
 
   const author = $("#author", el), anon = $("#anon", el), content = $("#content", el);
@@ -547,6 +585,7 @@ function openLetter(state, idx) {
       <div class="body">${esc(m.content)}</div>
       <div class="date">挂于 ${esc(fmtTime(m.created_at))}</div>
     </div>
+    <a class="linklike" href="/report?tree=${esc(state.tree.id)}&msg=${m.id}">这封信有问题？举报</a>
     <div class="nav">
       <button id="prev" ${idx === 0 ? "disabled" : ""}>← 上一封</button>
       <span class="hint" style="margin:8px 0 0">${idx + 1} / ${list.length}</span>
@@ -560,8 +599,32 @@ function openLetter(state, idx) {
 function openMailSettings(state) {
   const tree = { id: state.tree.id, key: state.key };
   const e = state.owner.email;
-  const { el, close } = modal(`<h2>邮件设置</h2><div id="mailBody"></div>`);
+  const ownerLink = `${location.origin}/t/${tree.id}#k=${tree.key}`;
+  const { el, close } = modal(`<h2>设置</h2>
+    <div class="linkbox secret">
+      <div class="k">🔑 主人链接</div>
+      <p class="purpose">换手机或换浏览器时用它打开。只自己保存，不要发给别人。</p>
+      <button class="btn" id="copyOwnerLink" type="button">复制主人链接</button>
+    </div>
+    <button class="btn gold" id="settingsCard" type="button">生成分享图 🖼️</button>
+    <h2 style="margin-top:24px">邮件</h2><div id="mailBody"></div>
+    <div class="danger-zone">
+      <button class="btn danger" id="deleteTree" type="button">删除这棵树</button>
+      <p class="hint">会立刻删除这棵树、树上所有留言、邮箱和待发送的邮件，无法恢复。</p>
+    </div>`);
   const body = $("#mailBody", el);
+  $("#copyOwnerLink", el).onclick = () => copy(ownerLink, "主人链接已复制");
+  $("#settingsCard", el).onclick = () => { close(); openShareCard({ id: tree.id, name: state.tree.name, ornaments: ornamentList(state) }); };
+  $("#deleteTree", el).onclick = async () => {
+    const typed = prompt(`确定要删除吗？请输入树名「${state.tree.name}」确认。删除后无法恢复。`);
+    if (typed == null) return;
+    const r = await api(`/api/trees/${tree.id}/delete`, { method: "POST", ...authed(tree.key), body: JSON.stringify({ confirm: typed }) });
+    if (!r.ok) return toast(r.data.error || "没删掉");
+    store.del(`tk:${tree.id}`);
+    store.set("my-trees", store.get("my-trees", []).filter((t) => t.id !== tree.id));
+    close();
+    location.href = "/";
+  };
 
   const refresh = async () => {
     const r = await api(`/api/trees/${tree.id}/owner`, authed(tree.key));
@@ -634,6 +697,88 @@ function unsubscribePage(id, sig) {
   };
 }
 
+// ---------- 分享图 ----------
+async function openShareCard({ id, name, ornaments }) {
+  let variant = 0;
+  let objectUrl = null;
+  const { el } = modal(`
+    <h2>分享图</h2>
+    <p class="hint" style="margin-top:6px">二维码指向公开分享页，只能挂球，不包含主人链接。</p>
+    <div class="share-preview" id="sharePreview"><div class="placeholder">正在生成…</div></div>
+    <div class="row">
+      <a class="btn" id="downloadCard" download aria-disabled="true">下载 PNG</a>
+      <button class="btn ghost" id="regenCard" type="button">换一种</button>
+    </div>
+    <p class="hint center">在微信里打开时，下载可能没反应：长按上面的图片保存即可。</p>`, {
+    onClose: () => objectUrl && URL.revokeObjectURL(objectUrl),
+  });
+  const render = async () => {
+    const dl = $("#downloadCard", el);
+    dl.setAttribute("aria-disabled", "true");
+    try {
+      const { renderShareCard } = await import("/share.js");
+      const { blob, spec } = await renderShareCard({ origin: location.origin, treeId: id, treeName: name, variant, ornaments });
+      if (objectUrl) URL.revokeObjectURL(objectUrl);
+      objectUrl = URL.createObjectURL(blob);
+      $("#sharePreview", el).innerHTML = `<img src="${objectUrl}" alt="${esc(name)} 的圣诞树分享图" data-qr="${esc(spec.url)}">`;
+      dl.href = objectUrl;
+      // 用纯 ASCII 文件名：部分安卓 WebView 和下载管理器不认中文的 download 文件名
+      dl.download = `christmas-tree-${id}.png`;
+      dl.removeAttribute("aria-disabled");
+    } catch (e) {
+      $("#sharePreview", el).innerHTML = `<div class="placeholder">分享图没生成出来，再试一次</div>`;
+    }
+  };
+  $("#regenCard", el).onclick = () => { variant++; render(); };
+  render();
+}
+
+// ---------- 联系 / 举报 ----------
+function reportPage(params) {
+  document.title = "联系 / 举报 · 平安夜圣诞树";
+  const tree = /^[A-Za-z0-9]{4,16}$/.test(params.get("tree") || "") ? params.get("tree") : "";
+  const msg = /^\d{1,12}$/.test(params.get("msg") || "") ? Number(params.get("msg")) : null;
+  app.innerHTML = `<div class="doc-wrap"><a class="chip back" href="/">🎄 回到首页</a></div>
+    <section class="card doc">
+      <div class="ribbon plain">联系 / 举报</div>
+      <p class="doc-meta">举报不合适的内容，或者提出删除数据、隐私相关的请求。</p>
+      <form id="reportForm" novalidate>
+        <div class="field"><label for="rCat">类型</label>
+          <select id="rCat">
+            <option value="">请选择</option>
+            <option value="illegal">违法违规内容</option>
+            <option value="harassment">骚扰、辱骂、威胁</option>
+            <option value="privacy">泄露个人信息 / 侵犯隐私</option>
+            <option value="contact">删除数据或隐私问题</option>
+            <option value="other">其他</option>
+          </select></div>
+        <div class="field"><label for="rTree">相关的树（选填）</label>
+          <input id="rTree" type="text" value="${esc(tree ? `${location.origin}/t/${tree}` : "")}" placeholder="树的分享链接">
+          ${msg ? `<p class="hint">已关联第 ${msg} 号留言</p>` : ""}</div>
+        <div class="field"><label for="rDetail">具体情况</label>
+          <textarea id="rDetail" rows="5" placeholder="请说明是哪条内容、哪里有问题；删除请求请写明你的署名和大致时间"></textarea></div>
+        <div class="field"><label for="rContact">你的联系方式（选填，需要回复时填写）</label>
+          <input id="rContact" type="text" placeholder="邮箱或其他联系方式"></div>
+        <p class="hint">提交的内容只有运营者能看到。请不要在这里填写与问题无关的个人信息。</p>
+        <div class="error" id="rErr" role="alert"></div>
+        <button class="btn" type="submit">提交</button>
+      </form>
+    </section>`;
+  $("#reportForm").onsubmit = async (e) => {
+    e.preventDefault();
+    const t = /\/t\/([A-Za-z0-9]{4,16})/.exec($("#rTree").value)?.[1] || (/^[A-Za-z0-9]{4,16}$/.test($("#rTree").value.trim()) ? $("#rTree").value.trim() : null);
+    const body = { category: $("#rCat").value, tree: t, message: msg, detail: $("#rDetail").value, contact: $("#rContact").value };
+    if (!body.category) return ($("#rErr").textContent = "选一下类型");
+    if (!body.detail.trim()) return ($("#rErr").textContent = "写一下具体情况");
+    const btn = $("#reportForm .btn"); btn.disabled = true;
+    const r = await api("/api/reports", { method: "POST", body: JSON.stringify(body) });
+    btn.disabled = false;
+    if (!r.ok) return ($("#rErr").textContent = r.data.error || "没提交成功，再试一次");
+    $(".card.doc").innerHTML = `<div class="ribbon plain">联系 / 举报</div><h1 class="title" style="margin-top:8px">收到了，谢谢</h1>
+      <p class="sub">运营者会尽快查看。${body.contact.trim() ? "需要回复时会通过你留下的方式联系你。" : ""}</p><a class="btn ghost" href="/">回到首页</a>`;
+  };
+}
+
 // ---------- 小工具 ----------
 function fmtTime(ms) {
   // 统一按北京时间显示
@@ -645,7 +790,7 @@ function fmtTime(ms) {
 }
 
 function bindCopy(root) {
-  root.querySelectorAll("[data-copy]").forEach((b) => (b.onclick = () => copy(b.dataset.copy, "已复制")));
+  root.querySelectorAll("[data-copy]").forEach((b) => (b.onclick = () => copy(b.dataset.copy, b.dataset.msg || "已复制")));
 }
 
 async function copy(text, msg) {
