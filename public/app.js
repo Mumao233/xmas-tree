@@ -84,7 +84,7 @@ function homePage() {
         </div>
         <div class="error" id="err" role="alert"></div>
         <button class="btn" type="submit">种下我的树 🎄</button>
-        <p class="agree">种树即表示你已阅读并同意 <a href="/terms">使用须知</a> 和 <a href="/privacy">隐私政策</a>（数据存储在境外的 Cloudflare）。</p>
+        <p class="agree">种树即表示你已阅读并同意 <a href="/terms">使用须知</a> 和 <a href="/privacy">隐私政策</a>（使用 Cloudflare 处理和存储数据，可能涉及境外处理）。</p>
       </form>
       ${mine.length ? `<div class="mytrees"><div class="hint">这台设备上你种过的树：</div>${mine.map((t) => `<a href="/t/${esc(t.id)}">🎄 ${esc(t.name)} 的圣诞树 →</a>`).join("")}</div>` : ""}
     </section>`;
@@ -171,7 +171,7 @@ function createdPanel(id, key, name, emailOpts, remembered) {
 async function emailFlow(box, tree, { email, christmas, realtime }, onDone) {
   box.innerHTML = `<div class="linkbox verify"><div class="k">✉️ 验证邮箱</div><p class="hint" id="vmsg">正在给 ${esc(email)} 发验证码…</p></div>`;
   const start = await api(`/api/trees/${tree.id}/email/start`, {
-    method: "POST", ...authed(tree.key), body: JSON.stringify({ email, christmas, realtime, ...(tree.emailVersion != null ? { emailVersion: tree.emailVersion } : {}) }),
+    method: "POST", ...authed(tree.key), body: JSON.stringify({ email, christmas, realtime }),
   });
   if (!start.ok) {
     box.querySelector("#vmsg").innerHTML = `<span class="error">${esc(start.data.error || "验证码没发出去")}</span>`;
@@ -241,7 +241,13 @@ async function treePage(id) {
   // 主人链接里的 key 放在 # 后面，不会发给服务器；读出来存好后从地址栏去掉
   const hashKey = new URLSearchParams(location.hash.slice(1)).get("k");
   if (hashKey) {
-    if (store.set(`tk:${id}`, hashKey)) history.replaceState(null, "", location.pathname);
+    const persisted = store.set(`tk:${id}`, hashKey);
+    // The WebView share menu can copy the entire visible address, including its
+    // fragment. Preserve a blocked-storage owner's access across reloads in the
+    // current history entry while removing the key from the displayed URL.
+    history.replaceState(persisted ? null : { ownedTree: id, ownerKey: hashKey }, "", location.pathname);
+  } else if (history.state?.ownedTree === id && typeof history.state.ownerKey === "string") {
+    store.set(`tk:${id}`, history.state.ownerKey);
   }
 
   const { ok, status, data: tree } = await api(`/api/trees/${id}`);
@@ -360,9 +366,9 @@ function renderPanel(state) {
 
   const head = role === "owner-locked"
     ? `<h1 class="title">信都封着，<em>平安夜 20:00</em> 拆</h1>
-       <p class="sub">现在只能看到谁来过、写了多少字，<br>内容谁都看不到，包括你。</p>`
+       <p class="sub">现在可以查看署名、时间和字数。<br>正文到拆信时间才能打开。</p>`
     : `<h1 class="title"><em>${esc(tree.name)}</em> 邀请你挂一个圣诞球</h1>
-       <p class="sub">写给 TA 的话只有 TA 能看，<br>而且要等到 <b>平安夜 20:00</b> 才能拆开。</p>`;
+       <p class="sub">其他访客看不到你写的话，<br>树主人要等到 <b>平安夜 20:00</b> 才能拆开。</p>`;
 
   panel.innerHTML = `${head}
     <div class="stat"><span class="pill gold">🎄 已经有 <b id="count">${n}</b> 个圣诞球</span></div>
@@ -550,7 +556,7 @@ function openHang(state) {
   let lastPayload = "", requestId;
   const { el, close } = modal(`
     <h2>给 ${esc(tree.name)} 挂一个圣诞球</h2>
-    <p class="hint" style="margin-top:6px">🔒 只有 ${esc(tree.name)} 能看，平安夜 20:00 才拆封。</p>
+    <p class="hint" style="margin-top:6px">🔒 正文不公开。${esc(tree.name)} 要到平安夜 20:00 才能拆封。</p>
     <form id="hangForm" autocomplete="off" novalidate>
       <div class="field">
         <label>选一个圣诞球</label>
@@ -559,7 +565,7 @@ function openHang(state) {
       <div class="field">
         <label for="author">写在球上的名字</label>
         <input id="author" type="text" value="${esc(lastName)}" placeholder="大家都看得到">
-        <label class="check small" style="margin-top:8px"><input id="anon" type="checkbox"> <span>匿名挂（球上写「匿名朋友」，TA 不会知道是谁）</span></label>
+        <label class="check small" style="margin-top:8px"><input id="anon" type="checkbox"> <span>匿名挂（球上写「匿名朋友」，不保存输入框里的名字）</span></label>
       </div>
       <div class="field">
         <label for="content">写下你想对 TA 说的话（最多 1,000 字）</label>
@@ -653,7 +659,6 @@ function openLetter(state, idx) {
 function openMailSettings(state) {
   const tree = { id: state.tree.id, key: state.key };
   const e = state.owner.email;
-  tree.emailVersion = e.version;
   const ownerLink = `${publicLink(tree.id)}#k=${tree.key}`;
   const { el, close } = modal(`<h2>设置</h2>
     <div class="linkbox secret">
@@ -716,11 +721,15 @@ function openMailSettings(state) {
       <div class="row"><button class="btn ghost" id="change" type="button">换个邮箱</button><button class="btn ghost" id="remove" type="button">解绑邮箱</button></div>`;
     const save = async (field, input) => {
       input.disabled = true;
-      const r = await api(`/api/trees/${tree.id}/settings`, { method: "POST", ...authed(tree.key), body: JSON.stringify({ [field]: input.checked, ...(e.version != null ? { emailVersion: e.version } : {}) }) });
+      const r = await api(`/api/trees/${tree.id}/settings`, { method: "POST", ...authed(tree.key), body: JSON.stringify({ [field]: input.checked }) });
       input.disabled = false;
-      if (!r.ok) { input.checked = !input.checked; toast(r.data.error || "没保存上"); return; }
+      if (!r.ok) {
+        input.checked = !input.checked;
+        if (r.status === 409) { await refresh(); close(); openMailSettings(state); }
+        toast(r.data.error || "没保存上");
+        return;
+      }
       e[field] = input.checked;
-      if (r.data.emailVersion != null) tree.emailVersion = e.version = r.data.emailVersion;
       toast(input.checked ? "打开了" : "关掉了");
     };
     $("#resendConfirmation", el).onclick = async (ev) => {

@@ -69,6 +69,16 @@ test("填了邮箱：建树后立刻发验证码，验证后收到含主人链�
   const created = mails.find((m) => m.tag === "created");
   expect(created.text).toContain(t.share);
   expect(created.text).toContain(`#k=${t.key}`);
+  await page.goto(t.owner);
+  await page.click("#mailSettings");
+  const saveToggle = page.waitForResponse((r) => r.url().endsWith("/settings") && r.request().method() === "POST");
+  await page.uncheck("#sRealtime");
+  expect((await saveToggle).ok()).toBe(true);
+  await expect(page.locator("#sChristmas")).toBeChecked();
+  const resend = page.waitForResponse((r) => r.url().endsWith("/email/confirmation"));
+  await page.click("#resendConfirmation");
+  expect((await resend).status()).toBe(429);
+  await expect(page.locator("#toast")).toContainText("秒后");
 });
 
 test("创建成功页生成分享图：二维码是公开分享链接，不含主人 key，可以下载", async ({ page }, testInfo) => {
@@ -172,6 +182,7 @@ test("本地存储和剪贴板被拒绝时可以取回主人链接，手动选�
   await page.check("#savedOwner");
   await page.click("#goTree");
   await expect(page.locator("#letters")).toBeVisible();
+  expect(new URL(page.url()).hash).toBe("");
   await page.reload();
   await expect(page.locator("#mailSettings")).toBeVisible();
 });
