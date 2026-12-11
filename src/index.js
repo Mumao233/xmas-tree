@@ -419,7 +419,8 @@ function mailboxChanged() {
 
 // A new challenge leaves the previous verified mailbox and its settings active.
 async function emailStart(c, id) {
-  const tree = await ownerTree(c, id, "t.id, t.email_version");
+  const tree = await ownerTree(c, id,
+    "t.email_version, v.email AS previous_email, v.challenge_id AS previous_challenge, v.code_hash AS previous_hash");
   if (tree instanceof Response) return tree;
   const body = await readBody(c.request);
   if (!body) return json({ error: "请求格式不对" }, 400);
@@ -427,16 +428,21 @@ async function emailStart(c, id) {
   if (!isEmail(email)) return json({ error: "邮箱格式不太对" }, 400);
   const r = await startVerification(c, id, {
     email, christmas: body.christmas !== false, realtime: body.realtime !== false,
-    version: tree.email_version,
+    version: tree.email_version, previous: tree,
   });
   return json(r.data, r.status);
 }
 
-async function startVerification(c, id, { email, christmas, realtime, version = 0 }) {
+async function startVerification(c, id, { email, christmas, realtime, version = 0, previous = null }) {
   const fail = (status, error, extra = {}) => ({ ok: false, status, data: { error, ...extra } });
   if (!c.env.EMAIL_CODE_SECRET) return fail(503, "邮箱验证暂不可用，稍后再试");
   const challenge = randomToken(18);
-  const code = randomCode();
+  let code = randomCode();
+  if (previous?.previous_challenge) {
+    // A replacement must invalidate even the visible six digits, including a coincidental RNG repeat.
+    while (safeEqual(previous.previous_hash,
+      await codeHash(c.env, id, previous.previous_challenge, previous.previous_email, code))) code = randomCode();
+  }
   const hash = await codeHash(c.env, id, challenge, email, code);
   const emailKey = await hmacB64url(c.env.EMAIL_CODE_SECRET, `rate:email:${email}`);
   const windowStart = (ms) => Math.floor(c.now / ms) * ms;
@@ -482,7 +488,7 @@ async function startVerification(c, id, { email, christmas, realtime, version = 
   }
   const guard = {
     sql: "SELECT 1 FROM email_verifications WHERE tree_id=? AND email_version=? AND challenge_id=? AND expires_at>?",
-    binds: [id, version, challenge, c.now],
+    binds: (dispatchTime) => [id, version, challenge, dispatchTime],
   };
   const res = await sendWithQuota(c.env, c.db, c.now, { to: email, ...verifyMail({ code }) }, guard);
   if (res.outcome === "sent" || res.outcome === "uncertain") {
@@ -509,7 +515,7 @@ async function emailVerify(c, id) {
     const slot = await c.db.first(
       `UPDATE email_verifications SET attempts = attempts + 1
         WHERE tree_id=? AND challenge_id=? AND email_version=? AND expires_at>? AND attempts<? RETURNING attempts`,
-      id, tree.challenge_id, tree.email_version, c.now, CODE_MAX_ATTEMPTS,
+      id, tree.challenge_id, tree.email_version, nowMs(c.env), CODE_MAX_ATTEMPTS,
     );
     if (!slot) return json({ error: "验证码已失效或尝试次数用完了，请重新获取" }, 429);
     const left = CODE_MAX_ATTEMPTS - slot.attempts;
@@ -524,7 +530,7 @@ async function emailVerify(c, id) {
            AND challenge_id=? AND expires_at>? AND attempts<? AND code_hash=?)
       RETURNING name, email, email_version, notify, notify_realtime`,
     tree.v_email, c.now, tree.want_christmas, tree.want_realtime, c.now, id, tree.email_version,
-    tree.challenge_id, c.now, CODE_MAX_ATTEMPTS, hash,
+    tree.challenge_id, nowMs(c.env), CODE_MAX_ATTEMPTS, hash,
   );
   if (!verified) {
     const current = await c.db.first(

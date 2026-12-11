@@ -1,5 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { env } from "cloudflare:test";
+import { Db } from "../src/lib/util.js";
+import { cleanupExpiredVerifications } from "../src/lib/email-maintenance.js";
 import { BEFORE, call, freshIp, makeTree, outbox, post, q, verifyEmail } from "./helpers.js";
 
 const minute = 60_000;
@@ -50,19 +52,30 @@ describe("Address-bound challenges and confirmation", () => {
     expect(next.code_hash).not.toBe(old.code_hash);
     expect(next.email).toBe("another@example.com");
     const newCode = codeFromMail();
-    // Two independent 6-digit codes can coincide. Verify the old value only if different.
-    if (oldCode !== newCode) {
-      const stale = await call("POST", `/api/trees/${t.id}/email/verify`, {
-        key: t.key, body: { code: oldCode }, clock: BEFORE + 4 * minute,
-      });
-      expect(stale.status).toBe(400);
-    }
+    expect(oldCode).not.toBe(newCode);
+    const stale = await call("POST", `/api/trees/${t.id}/email/verify`, {
+      key: t.key, body: { code: oldCode }, clock: BEFORE + 4 * minute,
+    });
+    expect(stale.status).toBe(400);
     expect(outbox("created").map(m => m.to)).toEqual(["old@example.com"]);
     const bound = await call("POST", `/api/trees/${t.id}/email/verify`, {
       key: t.key, body: { code: newCode }, clock: BEFORE + 4 * minute,
     });
     expect(bound.data).toMatchObject({ verified: true, createdMail: "sent" });
     expect(outbox("created").at(-1).to).toBe(next.email);
+  });
+
+  it("cleans expired challenge addresses while preserving an unexpired replacement and the active binding", async () => {
+    const stale = await makeTree();
+    const fresh = await makeTree();
+    await verifyEmail(stale, "active@example.com");
+    await start(stale, "stale@example.com", { clock: BEFORE + 2 * minute });
+    await start(fresh, "pending@example.com", { clock: BEFORE + 3 * minute });
+    const cutoff = BEFORE + 12 * minute;
+    expect(await cleanupExpiredVerifications(new Db(env.DB), cutoff)).toBe(1);
+    expect(await cleanupExpiredVerifications(new Db(env.DB), cutoff)).toBe(0);
+    expect(await q("SELECT email FROM email_verifications")).toEqual([{ email: "pending@example.com" }]);
+    expect(await q("SELECT email FROM trees WHERE id=?", stale.id)).toEqual([{ email: "active@example.com" }]);
   });
 
   it("enforces cooldown, bearer, verified address, single resend and common quota", async () => {
