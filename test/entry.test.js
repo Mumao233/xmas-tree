@@ -60,6 +60,16 @@ describe("来信访问、分页和活动生命周期", () => {
     expect((await get(UNLOCK,t.key,"?after=x")).status).toBe(400);
     const first = (await get(UNLOCK)).data;
     expect(first.messages).toHaveLength(25);
+    const owner = await call("GET","/api/trees/"+t.id+"/owner",{key:t.key,clock:UNLOCK});
+    expect(owner.data.bodyPaged).toBe(true);
+    expect(owner.data.letters).toHaveLength(27);
+    expect(owner.data.letters[0]).not.toHaveProperty("content");
+    const detail = "/api/trees/"+t.id+"/letters/"+first.messages[0].id;
+    expect((await call("GET",detail,{key:t.key,clock:UNLOCK-1})).status).toBe(423);
+    expect((await call("GET",detail,{clock:UNLOCK})).status).toBe(403);
+    expect((await call("GET",detail,{key:t.key,clock:UNLOCK})).data.letter.content).toBe("新年🎄0");
+    const other = await makeTree("另一棵树");
+    expect((await call("GET",detail.replace(t.id,other.id),{key:other.key,clock:UNLOCK})).status).toBe(404);
     await post(t,{content:"snapshot excluded"});
     const second=(await get(UNLOCK+1,t.key,`?after=${first.nextCursor}&through=${first.snapshot}`)).data;
     expect(second.messages).toHaveLength(2);

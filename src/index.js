@@ -3,12 +3,13 @@
 
 import {
   Db, json, nowMs, unlockAt, isUnlocked, NO_STORE, CSP, isEmail, maskEmail,
-  randomId, randomToken, randomCode, sha256Hex, hmacB64url, safeEqual, hit, hitStmt, esc,
+  randomId, randomToken, randomCode, sha256Hex, hmacB64url, safeEqual, hit, hitStmt, esc, bjDay,
 } from "./lib/util.js";
 import { normalizeText, countChars, MAX_CHARS, MAX_NAME, MAX_CODE_UNITS, ANON_NAME } from "../public/text.js";
 import { sendWithQuota } from "./lib/delivery.js";
 import { verifyMail, createdMail, reportNoticeMail } from "./lib/templates.js";
 import { repairLegacyLengths } from "./lib/legacy-lengths.js";
+import { mailView, mailViewPage } from "./lib/mail-view.js";
 import { ingress, localMode, productionReady } from "./lib/entry.js";
 import { SITE, beianEnabled, footerHtml } from "./lib/site.js";
 import {
@@ -50,6 +51,7 @@ export default {
       }
       if (path.startsWith("/api/")) return await api(request, env, ctx, url, gate.ip);
       if (!["GET", "HEAD"].includes(request.method)) return json({ error: "请求方法无效" }, 405);
+      if (/^\/mail-view\/[A-Za-z0-9]{8}$/.test(path)) return mailViewPage();
       if (isPagePath(path)) return await page(request, env, url);
       const res = await env.ASSETS.fetch(new Request(url.origin + path, { method: request.method }));
       if (res.status >= 300 && res.status < 400) return json({ error: "找不到这个页面" }, 404);
@@ -72,13 +74,13 @@ export async function runScheduled(env, scheduledTime) {
   const now = nowMs(env);
   const at = unlockAt(env);
   if (env.ENABLE_AUTO_PURGE === "1" && purgeAt(env) !== null && now >= purgeAt(env)) {
-    await purgeAll(db);
+    await purgeAll(db, now);
     console.log(JSON.stringify({ evt: "purge_all" }));
     return { purged: true };
   }
   const repaired = await repairLegacyLengths(db);
   if (repaired) return { repaired };
-  if (now >= at && now < at + 7 * DAY) await enqueueChristmas(db, now);
+  if (now >= at && env.STOP_NOTIFICATIONS !== "1") await enqueueChristmas(db, now);
   const stats = await processQueue(env, { db, queryBudget: config(env).queryBudget - db.count });
   // 每天北京时间 4 点左右清一次过期的限流计数
   const bjHour = new Date((scheduledTime || now) + 8 * HOUR).getUTCHours();
@@ -162,6 +164,8 @@ async function api(request, env, ctx, url, clientIp) {
   else if (p[1] === "trees" && p.length === 3 && m === "GET") res = await getTree(c, p[2]);
   else if (p[1] === "trees" && p[3] === "messages" && p.length === 4 && m === "POST") res = await addMessage(c, p[2]);
   else if (p[1] === "trees" && p[3] === "messages" && p.length === 4 && m === "GET") res = await legacyMessages(c, p[2]);
+  else if (p[1] === "trees" && p[3] === "mail-view" && p.length === 4 && m === "POST") res = await mailView(c, p[2]);
+  else if (p[1] === "trees" && p[3] === "letters" && p.length === 5 && m === "GET") res = await ownerLetter(c, p[2], p[4]);
   else if (p[1] === "trees" && p[3] === "export" && p.length === 4 && m === "GET") res = await exportLetters(c, p[2]);
   else if (p[1] === "trees" && p[3] === "owner" && p.length === 4 && m === "GET") res = await ownerView(c, p[2]);
   else if (p[1] === "trees" && p[3] === "settings" && p.length === 4 && m === "POST") res = await updateSettings(c, p[2]);
@@ -316,9 +320,11 @@ async function ownerView(c, id) {
   if (c.url.searchParams.get("since") === revision) {
     return json({ unchanged: true, revision, now: c.now, unlocked: open, unlockAt: unlockAt(c.env) });
   }
+  const many = open && await c.db.first("SELECT 1 FROM messages WHERE tree_id=? LIMIT 1 OFFSET 25", id);
+  const includeBodies = open && !many;
   // 解锁前 SQL 里就不取 content，正文不会离开数据库
   const letters = await c.db.all(
-    `SELECT id, author, anonymous, style, char_count, created_at${open ? ", content" : ""}
+    `SELECT id, author, anonymous, style, char_count, created_at${includeBodies ? ", content" : ""}
        FROM messages WHERE tree_id = ? ORDER BY id LIMIT ?`,
     id, MAX_MESSAGES_PER_TREE,
   );
@@ -328,6 +334,7 @@ async function ownerView(c, id) {
     id: tree.id,
     name: tree.name,
     revision,
+    bodyPaged: !!many,
     unlocked: open,
     unlockAt: unlockAt(c.env),
     now: c.now,
@@ -340,7 +347,7 @@ async function ownerView(c, id) {
       style: l.style,
       chars: l.char_count || 0,
       created_at: l.created_at,
-      ...(open ? { content: l.content } : {}),
+      ...(includeBodies ? { content: l.content } : {}),
     })),
     email: {
       address: verified ? maskEmail(tree.email) : null,
@@ -354,13 +361,17 @@ async function ownerView(c, id) {
 
 // 旧接口（上一版前端在用）：解锁前 423，解锁后返回正文
 async function legacyMessages(c, id) {
-  const tree = await ownerTree(c, id, "t.id");
+  return exportLetters(c, id);
+}
+
+async function ownerLetter(c, treeId, messageId) {
+  const tree = await ownerTree(c, treeId, "t.id");
   if (tree instanceof Response) return tree;
   if (!isUnlocked(c.env, c.now)) return json({ locked: true, unlockAt: unlockAt(c.env), now: c.now }, 423);
-  const messages = await c.db.all(
-    "SELECT id, author, content, style, created_at FROM messages WHERE tree_id = ? ORDER BY id LIMIT ?", id, MAX_MESSAGES_PER_TREE,
-  );
-  return json({ locked: false, messages });
+  if (!/^[0-9]{1,15}$/.test(messageId)) return json({ error: "这封信不存在" }, 404);
+  const row = await c.db.first(`SELECT id,author,style,anonymous,char_count AS chars,created_at,content FROM messages
+    WHERE tree_id=? AND id=?`, treeId, Number(messageId));
+  return row ? json({ letter: { ...row, anonymous: !!row.anonymous } }) : json({ error: "这封信不存在" }, 404);
 }
 
 async function exportLetters(c, id) {
@@ -382,7 +393,7 @@ async function exportLetters(c, id) {
   const rows = await c.db.all(`SELECT id, author, anonymous, content, style, char_count, created_at FROM messages
     WHERE tree_id=? AND id>? AND id<=? ORDER BY id LIMIT 26`, id, after, snapshot);
   const messages = rows.slice(0, 25).map(row => ({ ...row, anonymous: !!row.anonymous }));
-  return json({ tree: { id, name: tree.name }, messages, snapshot, nextCursor: rows.length > 25 ? messages.at(-1).id : null });
+  return json({ locked: false, tree: { id, name: tree.name }, messages, snapshot, nextCursor: rows.length > 25 ? messages.at(-1).id : null });
 }
 
 async function updateSettings(c, id) {
@@ -713,11 +724,15 @@ async function adminMail(c) {
   if (!(await isAdmin(c))) return json({ error: "Not found" }, 404);
   const [byStatus, quota, recent] = await Promise.all([
     c.db.all("SELECT kind, status, COUNT(*) AS n FROM mail_jobs GROUP BY kind, status ORDER BY kind, status"),
-    c.db.all("SELECT day, sent, uncertain FROM mail_quota ORDER BY day DESC LIMIT 7"),
+    c.db.all("SELECT day, reserved, sent, uncertain, blocked FROM mail_quota ORDER BY day DESC LIMIT 7"),
     c.db.all(`SELECT id, kind, status, attempts, last_error, not_before, updated_at FROM mail_jobs
-               WHERE status IN ('pending', 'sending', 'failed', 'uncertain') ORDER BY updated_at DESC LIMIT 30`),
+               WHERE status IN ('pending', 'leased', 'sending', 'failed', 'uncertain') ORDER BY updated_at DESC LIMIT 30`),
   ]);
-  return json({ now: c.now, config: config(c.env), byStatus, quota, recent });
+  const maintenance = await c.db.first(`SELECT
+    (SELECT COUNT(*) FROM legacy_lengths) AS legacy_lengths,
+    (SELECT COUNT(*) FROM mail_digest_dirty) AS digest_trees,
+    (SELECT MIN(due) FROM mail_digest_dirty WHERE queued=0) AS oldest_unqueued_at`);
+  return json({ now: c.now, config: config(c.env), byStatus, quota, recent, maintenance });
 }
 
 // ---------- 活动结束与数据清除 ----------
@@ -734,14 +749,17 @@ function closedResponse() {
   return json({ error: "此项活动已停止接收提交" }, 410);
 }
 
-export async function purgeAll(db) {
+export async function purgeAll(db, now) {
   await db.batch([
+    db.stmt("DELETE FROM mail_attempts WHERE day < ?", bjDay(now)),
+    db.stmt("UPDATE mail_scan_state SET after_id=\x27\x27"),
     db.stmt("DELETE FROM mail_jobs"),
     db.stmt("DELETE FROM email_verifications"),
     db.stmt("DELETE FROM messages"),
     db.stmt("DELETE FROM trees"),
     db.stmt("DELETE FROM rate_limits"),
-    db.stmt("DELETE FROM mail_quota"),
+    db.stmt("DELETE FROM mail_quota WHERE day < ?", bjDay(now)),
+    db.stmt("UPDATE reports SET tree_id=NULL,message_id=NULL WHERE status='open' AND (tree_id IS NOT NULL OR message_id IS NOT NULL)"),
     db.stmt("DELETE FROM reports WHERE status = 'resolved'"),
   ]);
 }

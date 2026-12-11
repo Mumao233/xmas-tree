@@ -1,7 +1,10 @@
 import { json, safeEqual } from "./util.js";
 
 export function localMode(env) {
-  return env.APP_ENV === "development" || env.APP_ENV === "test";
+  if (env.APP_ENV === "test") return Array.isArray(env.TEST_MIGRATIONS);
+  if (env.APP_ENV !== "development") return false;
+  try { return ["localhost","127.0.0.1","[::1]"].includes(new URL(env.SITE_URL).hostname); }
+  catch { return false; }
 }
 
 function clientAddress(value) {
@@ -15,7 +18,12 @@ function clientAddress(value) {
 
 // Every asset, page and API goes through this function before routing.
 export function ingress(request, env, url) {
-  if (localMode(env)) return { ip: clientAddress(request.headers.get("cf-connecting-ip")) || "local" };
+  if (localMode(env)) {
+    if (env.APP_ENV === "development" && (!["localhost", "127.0.0.1", "[::1]"].includes(url.hostname) || url.origin !== env.SITE_URL)) {
+      return json({ error: "本地开发入口" }, 403);
+    }
+    return { ip: clientAddress(request.headers.get("cf-connecting-ip")) || "local" };
+  }
   const host = env.WORKER_UPSTREAM_HOST;
   if (!productionReady(env)) {
     return json({ error: "站点尚未开放" }, 503);
