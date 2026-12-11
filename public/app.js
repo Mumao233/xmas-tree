@@ -262,7 +262,7 @@ async function treePage(id) {
 
   const state = {
     tree,
-    offset: tree.now - Date.now(),
+    offset: tree.now - performance.now(),
     key: store.get(`tk:${id}`),
     role: "visitor", // visitor | owner-locked | owner-open
     owner: null, // 主人视图数据（来信元数据 / 解锁后含正文）
@@ -294,7 +294,7 @@ async function treePage(id) {
 function applyOwner(state, data) {
   state.owner = data;
   state.role = data.unlocked ? "owner-open" : "owner-locked";
-  state.offset = data.now - Date.now();
+  state.offset = data.now - performance.now();
 }
 
 // 当前要画在树上的球：主人看主人数据，访客看公开数据
@@ -384,9 +384,9 @@ function renderPanel(state) {
 function updateCountdown(state) {
   const cd = $("#cd");
   if (!cd) return;
-  const ms = Math.max(0, state.tree.unlockAt - (Date.now() + state.offset));
+  const ms = Math.max(0, state.tree.unlockAt - (performance.now() + state.offset));
   if (!ms) {
-    cd.textContent = state.role === "owner-locked" ? "正在向服务器确认拆信时间…" : "🎁 已经拆封啦";
+    cd.textContent = state.tree.unlocked ? "🎁 已经拆封啦" : "正在向服务器确认拆信时间…";
     return;
   }
   const s = Math.floor(ms / 1000);
@@ -439,33 +439,38 @@ function renderLetters(state) {
 function startTreeTimers(state) {
   state.stopTimers?.();
   let timer, pending, stopped = false, failures = 0;
-  let quietSince = Date.now(), nextPoll = quietSince + 60_000;
+  let quietSince = performance.now(), nextPoll = quietSince + 60_000;
   let unlockChecked = false;
   const tick = async () => {
     if (stopped || document.hidden || pending) return;
     updateCountdown(state);
-    const time = Date.now();
+    const time = performance.now();
     const atUnlock = time + state.offset >= state.tree.unlockAt;
-    if (state.owner && (time >= nextPoll || (state.role === "owner-locked" && atUnlock && !unlockChecked))) {
+    const ownerDue = state.owner && (time >= nextPoll || (state.role === "owner-locked" && atUnlock && !unlockChecked));
+    const publicDue = !state.owner && atUnlock && !state.tree.unlocked && (!unlockChecked || time >= nextPoll);
+    if (ownerDue || publicDue) {
       unlockChecked = atUnlock;
       const controller = new AbortController();
       pending = controller;
       nextPoll = time + 60_000;
-      const since = state.owner.revision == null ? "" : "?since=" + encodeURIComponent(state.owner.revision);
-      const r = await api(`/api/trees/${state.tree.id}/owner${since}`, { ...authed(state.key), signal: controller.signal });
+      const since = state.owner?.revision == null ? "" : "?since=" + encodeURIComponent(state.owner.revision);
+      const path = `/api/trees/${state.tree.id}` + (ownerDue ? "/owner" + since : "");
+      const r = await api(path, { ...(ownerDue ? authed(state.key) : {}), signal: controller.signal });
       if (stopped || controller.signal.aborted) return;
       pending = null;
       if (r.ok) {
         failures = 0;
-        state.offset = r.data.now - Date.now();
-        if (!r.data.unchanged) {
+        state.offset = r.data.now - performance.now();
+        state.tree.unlocked = r.data.unlocked;
+        if (!ownerDue) updateCountdown(state);
+        if (ownerDue && !r.data.unchanged) {
           const before = new Set(state.owner.letters.map((l) => l.id));
           const fresh = new Set(r.data.letters.filter((l) => !before.has(l.id)).map((l) => String(l.id)));
           const wasLocked = state.role === "owner-locked";
           applyOwner(state, r.data);
           if (r.data.unlocked && wasLocked) { renderTree(state); toast("20:00 到了，拆信吧 🎁"); return; }
           if (fresh.size) {
-            quietSince = Date.now();
+            quietSince = performance.now();
             toast(`新收到 ${fresh.size} 封来信 ✨`);
           }
           state.seenId = store.get(`seen:${state.tree.id}`, 0);
@@ -477,10 +482,10 @@ function startTreeTimers(state) {
       } else {
         failures++;
       }
-      nextPoll = Date.now() + (failures ? Math.min(900_000, 60_000 * 2 ** Math.min(failures, 4)) : Date.now() - quietSince > 600_000 ? 180_000 : 60_000);
+      nextPoll = performance.now() + (failures ? Math.min(900_000, 60_000 * 2 ** Math.min(failures, 4)) : performance.now() - quietSince > 600_000 ? 180_000 : 60_000);
     }
-    if (!stopped && !document.hidden && (state.owner || !atUnlock)) {
-      timer = setTimeout(tick, atUnlock ? Math.max(1000, nextPoll - Date.now()) : 1000);
+    if (!stopped && !document.hidden && (state.owner || !state.tree.unlocked)) {
+      timer = setTimeout(tick, atUnlock ? Math.max(1000, nextPoll - performance.now()) : 1000);
     }
   };
   const pause = () => { clearTimeout(timer); pending?.abort(); pending = null; };

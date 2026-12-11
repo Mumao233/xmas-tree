@@ -299,6 +299,10 @@ test("主人页在隐藏期间暂停刷新，恢复后只进行一次到期检�
   await page.goto(t.owner);
   await expect(page.locator("#letters")).toBeVisible();
   const initial = polls.length;
+  await page.clock.setSystemTime(new Date("2031-12-25T12:00:00Z"));
+  await page.clock.fastForward(1500);
+  await expect(page.locator("#cd b").first()).toBeVisible();
+  await expect(page.locator("#exportLetters")).toHaveCount(0);
   const setHidden = async (value) => page.evaluate((hidden) => {
     Object.defineProperty(document, "hidden", { value: hidden, configurable: true });
     document.dispatchEvent(new Event("visibilitychange"));
