@@ -11,14 +11,16 @@ async function decodeQr(path) {
   return { text: res?.data ?? null, width: png.width, height: png.height };
 }
 
-async function createTree(page, { name = "龙井茶", email } = {}) {
-  await page.goto("/");
+async function createTree(page, { name = "龙井茶", email, site = "/" } = {}) {
+  await page.goto(site);
   await page.fill("#name", name);
   if (email) await page.fill("#email", email);
   await page.click("#create .btn");
   await expect(page.locator(".save-warning")).toBeVisible();
   const share = (await page.textContent("#shareLink")).trim();
   const owner = (await page.textContent("#ownerLink")).trim();
+  expect(new URL(share).origin).toBe(new URL(page.url()).origin);
+  expect(new URL(share).hostname).toBe("localhost");
   return { share, owner, key: new URL(owner).hash.replace("#k=", ""), id: share.split("/t/")[1] };
 }
 
@@ -154,4 +156,144 @@ test("回归：挂球、匿名、主人来信动态和圣诞树动画都正常",
   await expect(page.locator("#letters .envelope")).toHaveCount(1);
   await expect(page.locator("#letters")).toContainText("匿名朋友");
   await expect(page.locator("#letters")).toContainText("6 字");
+});
+
+test("本地存储和剪贴板被拒绝时可以取回主人链接，手动选择后进入主人页", async ({ page }) => {
+  await page.addInitScript(() => {
+    Storage.prototype.setItem = () => { throw new Error("storage unavailable"); };
+    Object.defineProperty(navigator, "clipboard", { value: { writeText: async () => { throw new Error("clipboard unavailable"); } } });
+    document.execCommand = () => false;
+  });
+  const t = await createTree(page);
+  await page.click("#copyOwner");
+  await expect(page.locator("#manualCopy textarea")).toHaveValue(t.owner);
+  await expect(page.locator("#savedOwner")).not.toBeChecked();
+  await page.keyboard.press("Escape");
+  await page.check("#savedOwner");
+  await page.click("#goTree");
+  await expect(page.locator("#letters")).toBeVisible();
+  await page.reload();
+  await expect(page.locator("#mailSettings")).toBeVisible();
+});
+
+test("微信样式环境中的分享图生成失败后可重试并长按保存", async ({ page }, testInfo) => {
+  await page.addInitScript(() => {
+    const real = HTMLCanvasElement.prototype.toBlob;
+    let remaining = 2;
+    HTMLCanvasElement.prototype.toBlob = function(callback, ...args) {
+      if (remaining > 0) { remaining--; callback(null); return; }
+      return real.call(this, callback, ...args);
+    };
+  });
+  const t = await createTree(page, { name: '林<&"👩🏽‍🎄圣诞' });
+  await page.click("#makeCard");
+  await expect(page.locator("#regenCard")).toHaveText("重新生成");
+  await expect(page.locator("#downloadCard")).not.toHaveAttribute("href", /.+/);
+  await page.click("#regenCard");
+  await expect(page.locator("#sharePreview img")).toBeVisible();
+  await page.selectOption("#cardStyle", "2");
+  const path = await generateAndDownload(page, testInfo, "retry-qr");
+  expect((await decodeQr(path)).text).toBe(t.share);
+  await expect(page.getByText("微信中可以长按预览图保存。")).toBeVisible();
+});
+
+test("留言草稿保留超长输入，同一条留言在网络恢复后可以重试", async ({ page }) => {
+  const t = await createTree(page);
+  await page.evaluate(() => localStorage.clear());
+  await page.goto(t.share);
+  await page.click("#hang");
+  const body = "👨‍👩‍👧‍👦".repeat(1000);
+  await page.fill("#content", body + "好");
+  await expect(page.locator("#len")).toHaveText("1001");
+  await expect(page.locator("#limitTip")).toBeVisible();
+  await expect(page.locator("#content")).toHaveValue(body + "好");
+  await page.fill("#author", "未使用的名字");
+  await page.check("#anon");
+  await page.fill("#content", body);
+  await expect(page.locator("#len")).toHaveText("1000");
+  let firstId = null, lastId = null;
+  await page.route("**/messages", async (route) => {
+    const req = route.request().postDataJSON();
+    expect(req.author).toBe("");
+    if (!firstId) {
+      firstId = req.requestId;
+      const saved = await route.fetch();
+      expect(saved.ok()).toBe(true);
+      return route.abort("connectionreset");
+    }
+    lastId = req.requestId;
+    await route.continue();
+  });
+  await page.click("#hangForm button[type=submit]");
+  await expect(page.locator("#herr")).toContainText("网络");
+  await page.click("#hangForm button[type=submit]");
+  await expect(page.locator(".orn")).toHaveCount(1);
+  expect(lastId).toBe(firstId);
+});
+
+test("解锁后经主人接口下载完整 TXT 和多张私人 PNG", async ({ page, request }, testInfo) => {
+  const openPort = Number(process.env.E2E_PORT || 8788) + 1;
+  const t = await createTree(page, { name: "私人来信", site: "http://localhost:" + openPort });
+  const body = Array.from({ length: 56 }, (_, i) => "第" + i + "行 🎄e\u0301").join("\n");
+  const base = "http://localhost:" + openPort + "/api/trees/" + t.id;
+  for (const [i, msg] of [
+    { anonymous: true, author: "不应保留", content: body },
+    { anonymous: false, author: "阿禾", content: "最后一封 👩🏽‍🎄" },
+  ].entries()) {
+    const r = await request.post(base + "/messages", {
+      headers: { origin: "http://localhost:" + openPort },
+      data: { ...msg, requestId: "test-export-" + t.id + "-" + i, style: i },
+    });
+    expect(r.ok()).toBe(true);
+  }
+  await page.goto(t.owner);
+  await page.click("#exportLetters");
+  await expect(page.getByText(/文件包含完整来信/)).toBeVisible();
+  await page.click("#exportTxt");
+  await expect(page.locator("#downloadPrivate")).toBeVisible();
+  const save = async (file) => {
+    const [download] = await Promise.all([page.waitForEvent("download"), page.click("#downloadPrivate")]);
+    await download.saveAs(testInfo.outputPath(file));
+    return readFile(testInfo.outputPath(file));
+  };
+  const text = (await save("letters.txt")).toString("utf8");
+  expect(text).toContain(body);
+  expect(text).toContain("匿名朋友（匿名）");
+  expect(text).not.toContain("不应保留");
+  expect(text.indexOf(body)).toBeLessThan(text.indexOf("最后一封"));
+  await page.click("#exportPng");
+  await expect(page.locator("#exportPreview img")).toBeVisible();
+  const first = PNG.sync.read(await save("letters-1.png"));
+  expect(first.width).toBe(720);
+  expect(first.height).toBeLessThanOrEqual(1842);
+  await page.click("#nextPrivate");
+  await expect(page.locator("#exportStatus")).toContainText("最后一张");
+  const last = PNG.sync.read(await save("letters-2.png"));
+  expect(last.height).toBeLessThan(first.height);
+  await expect(page.locator("#nextPrivate")).toBeHidden();
+});
+
+test("主人页在隐藏期间暂停刷新，恢复后只进行一次到期检查", async ({ page }) => {
+  const t = await createTree(page);
+  await page.clock.install();
+  const polls = [];
+  page.on("request", (request) => {
+    if (new URL(request.url()).pathname.endsWith("/owner")) polls.push(request.url());
+  });
+  await page.goto(t.owner);
+  await expect(page.locator("#letters")).toBeVisible();
+  const initial = polls.length;
+  const setHidden = async (value) => page.evaluate((hidden) => {
+    Object.defineProperty(document, "hidden", { value: hidden, configurable: true });
+    document.dispatchEvent(new Event("visibilitychange"));
+  }, value);
+  await setHidden(true);
+  await page.clock.fastForward(180_000);
+  expect(polls.length).toBe(initial);
+  await setHidden(false);
+  await expect.poll(() => polls.length).toBe(initial + 1);
+  await setHidden(true);
+  await setHidden(false);
+  await page.clock.fastForward(10_000);
+  expect(polls.length).toBe(initial + 1);
 });
