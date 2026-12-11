@@ -100,9 +100,25 @@ unset tree_secret
 
 先为 tree.mumao.cc 取得独立证书。可用阿里云 DNS-01 验证签发，站点 A 记录尚未切流时也可完成。将 fullchain.pem、privkey.pem 放入模板列出的目录并限制私钥读取权限。选择站点自己的配置备份名，验证 `nginx -t` 后平滑重载。勿把 `nginx -T`、调试转储或密钥文件发到工单。生产普通访问日志只写时间、方法、状态、字节、耗时。敏感 URI、查询、请求体、Referer、Cookie、代理密钥不写入；本站 error_log 禁止转储请求行。另核对 ECS 默认 vhost、上层日志采集、Cloudflare Logpush/Trace 等是否另存完整请求。
 
+**安装与单站回退示例。** 在项目目录打开 ECS 的 root shell。以下路径适用于从 http {} 引入 /etc/nginx/conf.d/*.conf 的系统；若当前发行版使用 sites-enabled，请改为本站对应文件。先记录独立站点是否已存在。下例使用批准过的模板、系统 CA 和已就绪证书。
+
+```bash
+read -rp '实际 workers.dev 上游: ' upstream
+[[ "$upstream" =~ ^[a-z0-9-]+\.[a-z0-9-]+\.workers\.dev$ ]] || exit 1
+site=/etc/nginx/conf.d/tree.mumao.cc.conf
+candidate=$(mktemp /etc/nginx/tree-private/tree.XXXXXX)
+sed "s/WORKER_FQDN/$upstream/g" deploy/nginx/tree.conf.template > "$candidate"
+if [[ -e "$site" ]]; then
+  cp -a "$site" "/etc/nginx/tree-private/tree.before-$(date -u +%Y%m%dT%H%M%SZ).conf"
+fi
+install -m 0644 "$candidate" "$site"
+nginx -t && systemctl reload nginx
+```
+
+回滚已有站点时，用核对过的独立备份 `install -m 0644 /etc/nginx/tree-private/<已核对备份> /etc/nginx/conf.d/tree.mumao.cc.conf`，再 `nginx -t && systemctl reload nginx`。首次建站没有旧 vhost，应保留 tree 的专属 server_name、证书和安全日志，将其 location 改回固定 503，以免域名请求落入主站默认 vhost。
+
 ```bash
 # 已用真实上游替换模板全部 WORKER_FQDN，且已核准 CA/DNS/TLS 路径
-sudo nginx -t && sudo systemctl reload nginx
 # 本机经正式 Host、SNI、证书及密钥路径探测，DNS 尚不必对外
 for i in $(seq 1 10); do
   curl --proto '=https' --resolve tree.mumao.cc:443:127.0.0.1 --connect-timeout 5 --max-time 20 \
@@ -123,6 +139,9 @@ done
 ```powershell
 $adminToken = Read-Host '管理令牌' -AsSecureString
 Invoke-RestMethod 'https://tree.mumao.cc/api/admin/mail' -Authentication Bearer -Token $adminToken
+# 只列待处理编号、类别和时间，详细说明及联系方式留在受控会话中查阅
+$openReports = Invoke-RestMethod 'https://tree.mumao.cc/api/admin/reports' -Authentication Bearer -Token $adminToken
+$openReports.reports | Select-Object id,category,created_at
 Remove-Variable adminToken
 ```
 
