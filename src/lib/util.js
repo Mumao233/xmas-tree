@@ -6,7 +6,7 @@ const BJ_OFFSET = 8 * 3600_000;
 // 所有安全相关的时间判断都只用服务器时间。
 // CLOCK_OVERRIDE 只给自动化测试用：必须同时设置 ALLOW_CLOCK_OVERRIDE=1 才生效，生产环境两个都不设。
 export function nowMs(env) {
-  if (env.ALLOW_CLOCK_OVERRIDE === "1" && env.CLOCK_OVERRIDE) {
+  if (["development", "test"].includes(env.APP_ENV) && env.ALLOW_CLOCK_OVERRIDE === "1" && env.CLOCK_OVERRIDE) {
     const t = Number(env.CLOCK_OVERRIDE);
     if (Number.isFinite(t)) return t;
   }
@@ -14,6 +14,7 @@ export function nowMs(env) {
 }
 
 export function unlockAt(env) {
+  if (!["development", "test"].includes(env.APP_ENV)) return Date.parse(DEFAULT_UNLOCK);
   const t = Date.parse(env.UNLOCK_AT || DEFAULT_UNLOCK);
   return Number.isFinite(t) ? t : Date.parse(DEFAULT_UNLOCK);
 }
@@ -44,7 +45,7 @@ export const NO_STORE = {
   "cache-control": "private, no-store, max-age=0",
   "x-robots-tag": "noindex, nofollow, noarchive",
   "x-content-type-options": "nosniff",
-  "referrer-policy": "same-origin",
+  "referrer-policy": "no-referrer",
 };
 
 export const CSP =

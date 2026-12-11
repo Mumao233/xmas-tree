@@ -11,6 +11,9 @@ export default defineConfig(async () => {
           // 测试永远走 mock 邮件，不会发出真实请求
           bindings: {
             TEST_MIGRATIONS: migrations,
+            APP_ENV: "test",
+            EMAIL_CODE_SECRET: "local-test-code-secret",
+            DAILY_MAIL_LIMIT: "180",
             MAIL_MODE: "mock",
             ALLOW_CLOCK_OVERRIDE: "1",
             IP_SALT: "test-salt",

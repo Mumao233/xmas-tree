@@ -128,13 +128,13 @@ describe("活动结束自动删除", () => {
     await env.DB.prepare("INSERT INTO reports (category, detail, status, created_at) VALUES ('other', 'a', 'resolved', 1), ('other', 'b', 'open', 1)").run();
     const purge = Date.parse("2027-01-24T16:00:00Z");
     const { runScheduled } = await import("../src/index.js");
-    await runScheduled({ ...env, CLOCK_OVERRIDE: String(purge - 1) }, purge - 1);
+    await runScheduled({ ...env, ENABLE_AUTO_PURGE: "1", CLOCK_OVERRIDE: String(purge - 1) }, purge - 1);
     expect((await q("SELECT COUNT(*) AS n FROM trees"))[0].n).toBe(1);
-    await runScheduled({ ...env, CLOCK_OVERRIDE: String(purge) }, purge);
+    await runScheduled({ ...env, ENABLE_AUTO_PURGE: "1", CLOCK_OVERRIDE: String(purge) }, purge);
     for (const table of ["trees", "messages", "mail_jobs", "email_verifications", "rate_limits", "mail_quota"]) {
       expect((await q(`SELECT COUNT(*) AS n FROM ${table}`))[0].n).toBe(0);
     }
     expect((await q("SELECT detail FROM reports"))).toEqual([{ detail: "b" }]);
-    expect((await call("POST", "/api/trees", { body: { name: "x" }, clock: purge })).status).toBe(410);
+    expect((await call("POST", "/api/trees", { body: { name: "x" }, clock: purge, envOverride: { ENABLE_AUTO_PURGE: "1" } })).status).toBe(410);
   });
 });
