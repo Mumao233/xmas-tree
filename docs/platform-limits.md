@@ -15,7 +15,7 @@
 
 来源：[Workers 限制](https://developers.cloudflare.com/workers/platform/limits/) · [Workers 计费](https://developers.cloudflare.com/workers/platform/pricing/) · [静态资源路由](https://developers.cloudflare.com/workers/static-assets/routing/worker-script/) · [Cron Triggers](https://developers.cloudflare.com/workers/configuration/cron-triggers/) · [D1 限制](https://developers.cloudflare.com/d1/platform/limits/) · [D1 计费](https://developers.cloudflare.com/d1/platform/pricing/)
 
-生产默认 `MAIL_BATCH=5`，每次调用还受 SQL 预算约束。五棵树各一条来信的 Miniflare 测量中，首个批次发现五个任务并成功发送一个，执行 11 条 SQL，读取 92 行、写入 52 行。下一批处理其余四个任务，执行 32 条 SQL，读取 253 行、写入 100 行。拆信任务扫描另占两条 SQL。实际开支随树上留言量、索引、积压和任务结果变化。通过管理员诊断页观察任务状态、积压、限额和错误分类；通过平台指标观察 CPU 及账户日用量。[邮件测量与重试策略](mail-reliability.md)
+生产默认 `MAIL_BATCH=5`，每次调用还受 SQL 预算约束。五棵树各一条来信的 Miniflare 测量中，首个批次发现五个任务并成功发送一个，执行 11 条 SQL，读取 83 行、写入 62 行。下一批处理其余四个任务，执行 32 条 SQL，读取 237 行、写入 100 行。拆信任务扫描另占两条 SQL。实际开支随树上留言量、索引、积压和任务结果变化。通过管理员诊断页观察任务状态、积压、限额和错误分类；通过平台指标观察 CPU 及账户日用量。[邮件测量与重试策略](mail-reliability.md)
 
 ## DirectMail
 
