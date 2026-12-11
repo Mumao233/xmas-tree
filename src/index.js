@@ -8,6 +8,7 @@ import {
 import { normalizeText, countChars, MAX_CHARS, MAX_NAME, MAX_CODE_UNITS, ANON_NAME } from "../public/text.js";
 import { sendWithQuota } from "./lib/delivery.js";
 import { verifyMail, createdMail, reportNoticeMail } from "./lib/templates.js";
+import { cleanupExpiredVerifications } from "./lib/email-maintenance.js";
 import { repairLegacyLengths } from "./lib/legacy-lengths.js";
 import { mailView, mailViewPage } from "./lib/mail-view.js";
 import { ingress, localMode, productionReady } from "./lib/entry.js";
@@ -78,15 +79,18 @@ export async function runScheduled(env, scheduledTime) {
     console.log(JSON.stringify({ evt: "purge_all" }));
     return { purged: true };
   }
+  await cleanupExpiredVerifications(db, now);
   const repaired = await repairLegacyLengths(db);
-  if (repaired) return { repaired };
+
   if (now >= at && env.STOP_NOTIFICATIONS !== "1") await enqueueChristmas(db, now);
   const stats = await processQueue(env, { db, queryBudget: config(env).queryBudget - db.count });
   // 每天北京时间 4 点左右清一次过期的限流计数
   const bjHour = new Date((scheduledTime || now) + 8 * HOUR).getUTCHours();
   const minute = new Date(scheduledTime || now).getUTCMinutes();
-  if (bjHour === 4 && minute < 10) await db.run("DELETE FROM rate_limits WHERE window_start < ?", now - 2 * DAY);
-  return stats;
+  if (bjHour === 4 && minute < 10) {
+    await db.run("DELETE FROM rate_limits WHERE key IN (SELECT key FROM rate_limits WHERE window_start < ? LIMIT 2000)", now - 2 * DAY);
+  }
+  return { ...stats, repaired };
 }
 
 // ---------- 页面 ----------
@@ -259,7 +263,7 @@ async function addMessage(c, id) {
 
   if (!author) return json({ error: "写上你的名字，或者选择匿名" }, 400);
   if (countChars(author) > MAX_NAME) return json({ error: `名字最多 ${MAX_NAME} 个字` }, 400);
-  if (!chars) return json({ error: "留言还是空的" }, 400);
+  if (!content.trim()) return json({ error: "留言还是空的" }, 400);
   if (chars > MAX_CHARS || content.length > MAX_CODE_UNITS) {
     return json({ error: `留言最多 ${MAX_CHARS.toLocaleString("en-US")} 字，现在是 ${chars.toLocaleString("en-US")} 字`, chars, max: MAX_CHARS }, 400);
   }
@@ -361,7 +365,30 @@ async function ownerView(c, id) {
 
 // 旧接口（上一版前端在用）：解锁前 423，解锁后返回正文
 async function legacyMessages(c, id) {
-  return exportLetters(c, id);
+  const tree = await ownerTree(c, id, "t.id");
+  if (tree instanceof Response) return tree;
+  if (!isUnlocked(c.env, c.now)) return json({ locked: true, unlockAt: unlockAt(c.env), now: c.now }, 423);
+  const { last } = await c.db.first("SELECT MAX(id) AS last FROM messages WHERE tree_id=?", id);
+  let cursor = 0;
+  const encode = new TextEncoder();
+  const stream = new ReadableStream({
+    start(controller) { controller.enqueue(encode.encode('{"locked":false,"messages":[')); },
+    async pull(controller) {
+      if (last !== null && cursor < last) {
+        const rows = await c.db.all(`SELECT id,author,content,style,created_at FROM messages
+          WHERE tree_id=? AND id>? AND id<=? ORDER BY id LIMIT 25`, id, cursor, last);
+        if (rows.length) {
+          const segment = rows.map(row => JSON.stringify(row)).join(",");
+          controller.enqueue(encode.encode((cursor ? "," : "") + segment));
+          cursor = rows.at(-1).id;
+          if (cursor < last && rows.length === 25) return;
+        }
+      }
+      controller.enqueue(encode.encode("]}"));
+      controller.close();
+    },
+  });
+  return new Response(stream, {headers: {...NO_STORE, "content-type": "application/json; charset=utf-8"}});
 }
 
 async function ownerLetter(c, treeId, messageId) {
@@ -765,7 +792,8 @@ export async function purgeAll(db, now) {
     db.stmt("DELETE FROM trees"),
     db.stmt("DELETE FROM rate_limits"),
     db.stmt("DELETE FROM mail_quota WHERE day < ?", bjDay(now)),
-    db.stmt("UPDATE reports SET tree_id=NULL,message_id=NULL WHERE status='open' AND (tree_id IS NOT NULL OR message_id IS NOT NULL)"),
+    db.stmt(`UPDATE reports SET tree_id=NULL,message_id=NULL, ${reportRemovalFields}
+      WHERE status='open' AND (tree_id IS NOT NULL OR message_id IS NOT NULL)`, now),
     db.stmt("DELETE FROM reports WHERE status = 'resolved'"),
   ]);
 }

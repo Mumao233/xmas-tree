@@ -60,6 +60,9 @@ describe("来信访问、分页和活动生命周期", () => {
     expect((await get(UNLOCK,t.key,"?after=x")).status).toBe(400);
     const first = (await get(UNLOCK)).data;
     expect(first.messages).toHaveLength(25);
+    const legacy = await call("GET","/api/trees/"+t.id+"/messages",{key:t.key,clock:UNLOCK});
+    expect(legacy.data.locked).toBe(false);
+    expect(legacy.data.messages).toHaveLength(27);
     const owner = await call("GET","/api/trees/"+t.id+"/owner",{key:t.key,clock:UNLOCK});
     expect(owner.data.bodyPaged).toBe(true);
     expect(owner.data.letters).toHaveLength(27);
