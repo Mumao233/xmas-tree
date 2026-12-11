@@ -3,12 +3,17 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "db:local": "wrangler d1 execute xmas-tree --local --file=schema.sql",
-    "db:remote": "wrangler d1 execute xmas-tree --remote --file=schema.sql",
     "dev": "wrangler dev",
+    "test": "vitest run",
+    "check": "wrangler deploy --dry-run --outdir .wrangler/dry-run",
+    "db:migrate:local": "wrangler d1 migrations apply xmas-tree --local",
+    "db:migrate:remote": "wrangler d1 migrations apply xmas-tree --remote",
+    "db:backup": "wrangler d1 export xmas-tree --remote --output backups/xmas-tree-$(date +%Y%m%d-%H%M%S).sql",
     "deploy": "wrangler deploy"
   },
   "devDependencies": {
-    "wrangler": "^4"
+    "@cloudflare/vitest-plugin": "^1.11.3",
+    "vitest": "^4.1.12",
+    "wrangler": "^4.173.1"
   }
 }

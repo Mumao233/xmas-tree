@@ -1,3 +1,5 @@
+-- 历史基线：上线前已经用它初始化过生产库。之后的结构变更都在 migrations/ 里，新环境请用 npm run db:migrate:local / db:migrate:remote。
+
 CREATE TABLE IF NOT EXISTS trees (
   id          TEXT PRIMARY KEY,
   name        TEXT NOT NULL,
