@@ -1,0 +1,14 @@
+import { applyD1Migrations, env } from "cloudflare:test";
+import { beforeEach } from "vitest";
+
+await applyD1Migrations(env.DB, env.TEST_MIGRATIONS);
+
+beforeEach(async () => {
+  globalThis.__mailOutbox = [];
+  globalThis.__mailMock = undefined;
+  // 每个测试从空数据开始（迁移表保留）
+  await env.DB.batch([
+    "DELETE FROM mail_jobs", "DELETE FROM mail_quota", "DELETE FROM rate_limits",
+    "DELETE FROM email_verifications", "DELETE FROM messages", "DELETE FROM trees",
+  ].map((s) => env.DB.prepare(s)));
+});

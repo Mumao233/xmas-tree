@@ -33,14 +33,22 @@ function tierPath(t, dy = 0) {
   return d;
 }
 
-function lights(t, ti) {
+// 每层彩灯的电线：一条二次贝塞尔曲线。灯泡和圣诞球都按这条线定位。
+function wire(t, ti) {
   const p0 = [CX - t.w * 0.8, t.bot - 40], p2 = [CX + t.w * 0.8, t.bot - 40], c = [CX, t.bot - 6];
-  const n = 5 + ti * 2;
+  const n = 5 + ti * 2; // 灯泡间隔数，灯泡在 u = i / n（i = 0..n）
+  const at = (u) => [
+    (1 - u) ** 2 * p0[0] + 2 * (1 - u) * u * c[0] + u * u * p2[0],
+    (1 - u) ** 2 * p0[1] + 2 * (1 - u) * u * c[1] + u * u * p2[1],
+  ];
+  return { p0, p2, c, n, at };
+}
+
+function lights(t, ti) {
+  const { p0, p2, c, n, at } = wire(t, ti);
   let s = `<path d="M${p0} Q${c} ${p2}" fill="none" stroke="#2a1d14" stroke-width="1.6" opacity=".7"/>`;
   for (let i = 0; i <= n; i++) {
-    const u = i / n;
-    const x = (1 - u) ** 2 * p0[0] + 2 * (1 - u) * u * c[0] + u * u * p2[0];
-    const y = (1 - u) ** 2 * p0[1] + 2 * (1 - u) * u * c[1] + u * u * p2[1];
+    const [x, y] = at(i / n);
     const col = BULBS[(i + ti) % BULBS.length];
     s += `<g class="bulb" style="animation-delay:${((i * 0.37 + ti * 0.21) % 2).toFixed(2)}s">
       <circle cx="${x.toFixed(1)}" cy="${(y + 4).toFixed(1)}" r="9" fill="${col}" opacity=".28"/>
@@ -162,34 +170,50 @@ export function sceneSVG() {
   `;
 }
 
-// 圣诞球可以挂的位置（树冠内部），按树 id 打乱，保证每棵树布局不同但稳定
-export function computeSlots(seed) {
-  let h = 2166136261;
-  for (const ch of seed) h = Math.imul(h ^ ch.charCodeAt(0), 16777619);
-  const rand = () => ((h = Math.imul(h ^ (h >>> 15), 2246822507) ^ Math.imul(h ^ (h >>> 13), 3266489909)) >>> 0) / 4294967296;
+// 圣诞球挂在彩灯电线上：只挂在两个灯泡中间的空档，挂钩正好落在电线上。
+// 顺序 = 留言顺序：从树顶那条电线开始，每条从左到右，再到下一条。
+// 越靠上的球越大：树顶那条只挂一颗最大的。
+export const ORN_SCALE = 1.25;
+const TIER_SCALE = [1.6, 1.4, 1.25, 1.12, 1.0];
+const HOOK = 30; // ornamentSVG 里挂钩顶端到球心的距离（未缩放）
+const BALL = 36; // 球的直径（未缩放）
 
-  const halfWidth = (y) => {
-    let best = 0;
-    for (const t of TIERS) {
-      if (y > t.top + 18 && y < t.bot - 2) best = Math.max(best, t.w * Math.pow((y - t.top) / (t.bot - t.top), 0.8));
+export function computeSlots() {
+  const primary = [];
+  const overflow = [];
+  TIERS.forEach((t, ti) => {
+    const { n, at } = wire(t, ti);
+    const scale = TIER_SCALE[ti];
+    // 灯泡之间的空档在 u = (i + 0.5) / n。按球的大小决定隔几个空档挂一个，保证相邻的球不叠在一起
+    const gap = Math.hypot(at(1 / n)[0] - at(0)[0], at(1 / n)[1] - at(0)[1]);
+    const every = Math.max(1, Math.ceil((BALL * scale + 4) / gap));
+    const c = (n - 1) / 2;
+    const row = [];
+    for (let i = 0; i < n; i++) {
+      if ((i - c) % every !== 0) continue;
+      const [x, y] = at((i + 0.5) / n);
+      row.push({ x, wireY: y, scale, hook: 0 });
     }
-    return best;
-  };
-  const slots = [];
-  for (let row = 0, y = 168; y <= 540; row++, y += 41) {
-    const hw = halfWidth(y) - 24;
-    if (hw < 0) { slots.push({ x: CX, y }); continue; }
-    const n = Math.max(1, Math.floor((2 * hw) / 46) + 1);
-    const span = (n - 1) * 46;
-    for (let j = 0; j < n; j++) {
-      slots.push({ x: CX - span / 2 + j * 46 + (rand() - 0.5) * 8, y: y + (rand() - 0.5) * 8 });
+    primary.push(...row);
+    // 挂满之后的位置：只用下面三层（球小、下方有空间），挂在两颗球中间、绳子放长，
+    // 不会挡住上面的大球
+    if (ti >= 2) {
+      for (let j = 0; j + 1 < row.length; j++) {
+        overflow.push({ x: (row[j].x + row[j + 1].x) / 2, wireY: (row[j].wireY + row[j + 1].wireY) / 2 + 6, scale, hook: 32 });
+      }
     }
-  }
-  for (let i = slots.length - 1; i > 0; i--) {
-    const j = Math.floor(rand() * (i + 1));
-    [slots[i], slots[j]] = [slots[j], slots[i]];
-  }
-  return slots;
+  });
+  return [...primary, ...overflow];
+}
+
+// 第 i 个球的位置（按留言顺序）。所有位置都用完后（35 个以上）从头再挂一轮，
+// 稍微错开一点，会和前一轮有重叠。
+export function slotFor(slots, i) {
+  const lap = Math.floor(i / slots.length);
+  const { x, wireY, scale, hook } = slots[i % slots.length];
+  const dx = lap ? ((lap % 2) * 2 - 1) * 8 : 0;
+  const extra = lap * 10;
+  return { x: x + dx, y: wireY + (HOOK + hook + extra) * scale, hook: hook + extra, scale };
 }
 
 function shortLabel(name) {
@@ -202,12 +226,12 @@ function shortLabel(name) {
   return out;
 }
 
-export function ornamentSVG({ x, y, style = 0, label = "", id = "", cls = "" }) {
+export function ornamentSVG({ x, y, style = 0, label = "", id = "", cls = "", hook = 0, scale = ORN_SCALE }) {
   const s = Math.max(0, Math.min(STYLES.length - 1, style | 0));
   const esc = (t) => t.replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
-  return `<g class="orn ${cls}" data-id="${esc(String(id))}" transform="translate(${x.toFixed(1)} ${y.toFixed(1)})" tabindex="0" role="button">
+  return `<g class="orn ${cls}" data-id="${esc(String(id))}" transform="translate(${x.toFixed(1)} ${y.toFixed(1)}) scale(${scale})" tabindex="0" role="button">
     <g class="orn-inner">
-      <path d="M0,-30 v9" stroke="#8a6a3a" stroke-width="1.6"/>
+      <path d="M0,${-30 - hook} V-21" stroke="#8a6a3a" stroke-width="1.6"/>
       <rect x="-5.5" y="-23" width="11" height="7" rx="2" fill="#E8C25A" stroke="${INK}" stroke-width="2"/>
       <circle r="18" fill="url(#og${s})" stroke="${INK}" stroke-width="2.6"/>
       <ellipse cx="-7" cy="-8" rx="5.5" ry="3.6" fill="#fff" opacity=".55" transform="rotate(-30 -7 -8)"/>
