@@ -162,7 +162,7 @@ export function sceneSVG() {
   `;
 }
 
-// 圣诞球可以挂的位置（树冠内部），按树 id 打乱，保证每棵树布局不同但稳定
+// 圣诞球可以挂的位置（树冠内部），从树顶到树底、每行从左到右排列；按树 id 加一点抖动，每棵树略有不同但稳定
 export function computeSlots(seed) {
   let h = 2166136261;
   for (const ch of seed) h = Math.imul(h ^ ch.charCodeAt(0), 16777619);
@@ -176,19 +176,16 @@ export function computeSlots(seed) {
     return best;
   };
   const slots = [];
-  for (let row = 0, y = 168; y <= 540; row++, y += 41) {
+  for (let row = 0, y = 176; y <= 540; row++, y += 52) {
     const hw = halfWidth(y) - 24;
     if (hw < 0) { slots.push({ x: CX, y }); continue; }
-    const n = Math.max(1, Math.floor((2 * hw) / 46) + 1);
-    const span = (n - 1) * 46;
+    const n = Math.max(1, Math.floor((2 * hw) / 50) + 1);
+    const span = (n - 1) * 50;
     for (let j = 0; j < n; j++) {
-      slots.push({ x: CX - span / 2 + j * 46 + (rand() - 0.5) * 8, y: y + (rand() - 0.5) * 8 });
+      slots.push({ x: CX - span / 2 + j * 50 + (rand() - 0.5) * 6, y: y + (rand() - 0.5) * 6 });
     }
   }
-  for (let i = slots.length - 1; i > 0; i--) {
-    const j = Math.floor(rand() * (i + 1));
-    [slots[i], slots[j]] = [slots[j], slots[i]];
-  }
+  // 不打乱：按留言顺序从树顶往下挂，每一行从左到右
   return slots;
 }
 
