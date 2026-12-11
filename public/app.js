@@ -638,11 +638,13 @@ function openLetter(state, idx) {
   const list = state.owner?.letters || [];
   const m = list[idx];
   if (!m) return;
+  const controller = new AbortController();
   const { el, close } = modal(`
     <h2>来自 ${esc(m.author)} 的圣诞球</h2>
     <div class="letter">
       <div class="from">${miniBall(Math.min(m.style, STYLES.length - 1))}<span>${esc(m.author)}</span><small>${formatNumber(m.chars)} 字</small></div>
-      <div class="body">${esc(m.content)}</div>
+      <div class="body" role="status"></div>
+      <button id="retryLetter" class="linklike" hidden type="button">重新读取这封信</button>
       <div class="date">挂于 ${esc(fmtTime(m.created_at))}</div>
     </div>
     <a class="linklike" href="/report?tree=${esc(state.tree.id)}&msg=${m.id}">这封信有问题？举报</a>
@@ -650,7 +652,23 @@ function openLetter(state, idx) {
       <button id="prev" ${idx === 0 ? "disabled" : ""}>← 上一封</button>
       <span class="hint" style="margin:8px 0 0">${idx + 1} / ${list.length}</span>
       <button id="next" ${idx === list.length - 1 ? "disabled" : ""}>下一封 →</button>
-    </div>`);
+    </div>`, { onClose: () => controller.abort() });
+  const body = $(".letter .body", el), retry = $("#retryLetter", el);
+  const load = async () => {
+    retry.hidden = true;
+    body.textContent = "正在读取来信…";
+    const r = await api(`/api/trees/${state.tree.id}/letters/${m.id}`, { ...authed(state.key), signal: controller.signal });
+    if (controller.signal.aborted) return;
+    if (r.ok && typeof r.data.letter?.content === "string") {
+      body.textContent = r.data.letter.content;
+    } else {
+      body.textContent = r.data.error || "暂时无法读取这封信";
+      retry.hidden = false;
+    }
+  };
+  retry.onclick = load;
+  if (typeof m.content === "string") body.textContent = m.content;
+  else load();
   $("#prev", el).onclick = () => { close(); openLetter(state, idx - 1); };
   $("#next", el).onclick = () => { close(); openLetter(state, idx + 1); };
 }

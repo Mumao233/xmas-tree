@@ -323,3 +323,35 @@ test("受限 Canvas 的手机浏览器可下载较小海报并解出公开二维
   const qr = await decodeQr(await generateAndDownload(page, testInfo, "small-qr"));
   expect(qr).toEqual({ text: t.share, width: 540, height: 960 });
 });
+
+test("大树只加载信封，主人点击单封后可以重试读取正文", async ({ page, playwright }) => {
+  const site = "http://localhost:" + (Number(process.env.E2E_PORT || 8788) + 1);
+  const t = await createTree(page, { site });
+  for (let group = 0; group < 3; group++) {
+    const visitor = await playwright.request.newContext({ baseURL: site, extraHTTPHeaders: { origin: site } });
+    try {
+      for (let i = group * 9; i < Math.min((group + 1) * 9, 26); i++) {
+        const r = await visitor.post("/api/trees/" + t.id + "/messages", {
+          data: { anonymous: false, author: "同一个昵称", content: "第 " + (i + 1) + " 封的正文",
+            requestId: "many-" + t.id + "-" + i, style: i % 6 },
+        });
+        expect(r.ok()).toBe(true);
+      }
+    } finally { await visitor.dispose(); }
+  }
+  const ownerRequest = page.waitForResponse((r) => new URL(r.url()).pathname.endsWith("/owner"));
+  await page.goto(t.owner);
+  const metadata = await (await ownerRequest).json();
+  expect(metadata.bodyPaged).toBe(true);
+  expect(metadata.letters).toHaveLength(26);
+  expect(metadata.letters.every((m) => !("content" in m))).toBe(true);
+  let fetches = 0;
+  await page.route("**/letters/*", (route) => ++fetches === 1 ? route.abort("connectionreset") : route.continue());
+  await page.click("#readAll");
+  await expect(page.locator("#retryLetter")).toBeVisible();
+  await page.click("#retryLetter");
+  await expect(page.locator(".letter .body")).toHaveText("第 1 封的正文");
+  await page.click("#next");
+  await expect(page.locator(".letter .body")).toHaveText("第 2 封的正文");
+  expect(fetches).toBe(3);
+});
