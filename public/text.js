@@ -18,7 +18,7 @@ const CTRL_MULTI = /[\u0000-\u0008\u000B-\u001F\u007F‪-‮⁦-⁩]/g;
 export function normalizeText(s, { multiline = false } = {}) {
   if (typeof s !== "string") return "";
   const clean = s.replace(/\r\n?/g, "\n").replace(multiline ? CTRL_MULTI : CTRL_SINGLE, "");
-  return clean.trim();
+  return multiline ? clean : clean.trim();
 }
 
 export function countChars(s) {

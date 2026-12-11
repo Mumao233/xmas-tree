@@ -594,7 +594,7 @@ function openHang(state) {
     const text = normalizeText(content.value, { multiline: true });
     if (!anon.checked && !name) return err("写上名字，或者选择匿名");
     if (!anon.checked && (name.length > 256 || countChars(name) > MAX_NAME)) return err(`名字最多 ${MAX_NAME} 个字`);
-    if (!text) return err("留言还是空的");
+    if (!text.trim()) return err("留言还是空的");
     if (countChars(text) > MAX_CHARS) return err(`最多 ${formatNumber(MAX_CHARS)} 字`);
     btn.disabled = true; btn.textContent = "正在挂…"; err("");
     const message = { author: anon.checked ? "" : name, anonymous: anon.checked, content: text, style: Number(new FormData(e.target).get("style")) };

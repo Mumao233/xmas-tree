@@ -216,6 +216,9 @@ test("留言草稿保留超长输入，同一条留言在网络恢复后可以�
   await page.goto(t.share);
   await page.click("#hang");
   const body = "👨‍👩‍👧‍👦".repeat(1000);
+  await page.fill("#content", body + " ");
+  await expect(page.locator("#len")).toHaveText("1001");
+  await expect(page.locator("#limitTip")).toBeVisible();
   await page.fill("#content", body + "好");
   await expect(page.locator("#len")).toHaveText("1001");
   await expect(page.locator("#limitTip")).toBeVisible();
@@ -247,7 +250,7 @@ test("留言草稿保留超长输入，同一条留言在网络恢复后可以�
 test("解锁后经主人接口下载完整 TXT 和多张私人 PNG", async ({ page, request }, testInfo) => {
   const openPort = Number(process.env.E2E_PORT || 8788) + 1;
   const t = await createTree(page, { name: "私人来信", site: "http://localhost:" + openPort });
-  const body = Array.from({ length: 56 }, (_, i) => "第" + i + "行 🎄e\u0301").join("\n");
+  const body = " " + Array.from({ length: 56 }, (_, i) => "第" + i + "行 🎄e\u0301").join("\n") + " ";
   const base = "http://localhost:" + openPort + "/api/trees/" + t.id;
   for (const [i, msg] of [
     { anonymous: true, author: "不应保留", content: body },
