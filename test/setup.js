@@ -8,6 +8,7 @@ beforeEach(async () => {
   globalThis.__mailMock = undefined;
   // 每个测试从空数据开始（迁移表保留）
   await env.DB.batch([
+    "DELETE FROM mail_attempts", "DELETE FROM mail_digest_dirty", "UPDATE mail_scan_state SET after_id=''",
     "DELETE FROM mail_jobs", "DELETE FROM mail_quota", "DELETE FROM rate_limits",
     "DELETE FROM email_verifications", "DELETE FROM messages", "DELETE FROM trees",
   ].map((s) => env.DB.prepare(s)));
