@@ -11,7 +11,7 @@ run_worker_first = ["/api/*"]
 [[d1_databases]]
 binding = "DB"
 database_name = "xmas-tree"
-database_id = "REPLACE_WITH_YOUR_D1_ID"
+database_id = "8be53617-9b9d-4697-8db9-413a24bde07d"
 
 # 北京时间 12-24 20:00 = UTC 12:00。平安夜 20:00–23:50 每 10 分钟跑一次，分批发邮件，已发过的不会重发。
 [triggers]
