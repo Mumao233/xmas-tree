@@ -1,0 +1,24 @@
+name = "xmas-tree"
+main = "src/worker.js"
+compatibility_date = "2026-12-01"
+
+[assets]
+directory = "./public"
+binding = "ASSETS"
+not_found_handling = "single-page-application"
+run_worker_first = ["/api/*"]
+
+[[d1_databases]]
+binding = "DB"
+database_name = "xmas-tree"
+database_id = "REPLACE_WITH_YOUR_D1_ID"
+
+# 北京时间 12-24 20:00 = UTC 12:00。平安夜 20:00–23:50 每 10 分钟跑一次，分批发邮件，已发过的不会重发。
+[triggers]
+crons = ["*/10 12-15 24 12 *"]
+
+[vars]
+UNLOCK_AT = "2026-12-24T12:00:00Z"
+SITE_URL = "https://tree.mumao.site"
+MAIL_FROM = "平安夜圣诞树 <tree@mumao.site>"
+# RESEND_API_KEY 用 `npx wrangler secret put RESEND_API_KEY` 设置，不要写在这里

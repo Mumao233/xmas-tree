@@ -1,0 +1,14 @@
+{
+  "name": "xmas-tree",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "db:local": "wrangler d1 execute xmas-tree --local --file=schema.sql",
+    "db:remote": "wrangler d1 execute xmas-tree --remote --file=schema.sql",
+    "dev": "wrangler dev",
+    "deploy": "wrangler deploy"
+  },
+  "devDependencies": {
+    "wrangler": "^4"
+  }
+}
