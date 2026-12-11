@@ -197,7 +197,12 @@ test("微信样式环境中的分享图生成失败后可重试并长按保存",
       return real.call(this, callback, ...args);
     };
   });
-  const t = await createTree(page, { name: '林<&"👩🏽‍🎄圣诞' });
+  await page.goto("/");
+  await page.fill("#name", "树".repeat(13));
+  await page.click("#create .btn");
+  await expect(page.locator("#err")).toContainText("12");
+  await expect(page.locator("#name")).toHaveValue("树".repeat(13));
+  const t = await createTree(page, { name: '林<&"👩🏽‍🎄圣诞树朋友来信' });
   await page.click("#makeCard");
   await expect(page.locator("#regenCard")).toHaveText("重新生成");
   await expect(page.locator("#downloadCard")).not.toHaveAttribute("href", /.+/);

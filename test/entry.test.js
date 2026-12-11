@@ -1,4 +1,4 @@
-import { describe, it, expect } from "vitest";
+import { describe, it, expect, vi } from "vitest";
 import { call, makeTree, post, q, BEFORE, UNLOCK } from "./helpers.js";
 import { nowMs, unlockAt, Db } from "../src/lib/util.js";
 import { repairLegacyLengths } from "../src/lib/legacy-lengths.js";
@@ -29,6 +29,19 @@ describe("生产入口及响应边界", () => {
         headers:{ ...proxy, "x-tree-client-ip":ip, "x-forwarded-for":"untrusted", "x-real-ip":"untrusted" } })).status).toBe(200);
     }
     expect((await q("SELECT COUNT(DISTINCT ip_hash) AS n FROM trees"))[0].n).toBe(2);
+  });
+  it("请求异常只记录事件类别，普通应用日志不带请求字段或数据库错误细节", async () => {
+    const log = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      const failingDB = { prepare() { throw new Error("fixture-private-detail"); } };
+      const response = await call("GET", "/api/trees/TreeTest?token=fixture-query", {
+        headers: {authorization:"Bearer fixture-owner",cookie:"secret=fixture-cookie"}, envOverride: { DB:failingDB },
+      });
+      expect(response.status).toBe(500);
+      expect(log).toHaveBeenCalledWith(JSON.stringify({evt:"request_failed"}));
+      expect(JSON.stringify(log.mock.calls)).not.toContain("fixture-");
+      expect(response.text).not.toContain("fixture-");
+    } finally { log.mockRestore(); }
   });
   it("跨来源写入被拒绝；生产时钟固定", async () => {
     const r = await call("POST","/api/trees",{host:upstream,envOverride:prod,headers:{...proxy,origin:"https://external.example"},body:{name:"树"}});
