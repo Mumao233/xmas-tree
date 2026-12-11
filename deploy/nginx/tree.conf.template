@@ -1,0 +1,68 @@
+# Include from http {}. Requires open-source nginx >= 1.27.3 and http_realip_module.
+# Replace all WORKER_FQDN placeholders, the resolver, CA bundle and certificate paths.
+log_format tree_safe '$time_iso8601 $request_method $status $body_bytes_sent $request_time';
+map $cookie_xt_sid $tree_cookie {
+    default "";
+    "~^[A-Za-z0-9_-]{20,64}$" "xt_sid=$cookie_xt_sid";
+}
+upstream tree_worker {
+    zone tree_worker 64k;
+    # Alibaba Cloud VPC resolvers; confirm reachability on this ECS.
+    resolver 100.100.2.136 100.100.2.138 valid=60s ipv6=off;
+    resolver_timeout 5s;
+    server WORKER_FQDN:443 resolve;
+    keepalive 16;
+}
+server {
+    listen 80;
+    server_name tree.mumao.cc;
+    access_log /var/log/nginx/tree-access.log tree_safe;
+    error_log /dev/null emerg;
+    if ($host != tree.mumao.cc) { return 421; }
+    return 308 https://tree.mumao.cc$request_uri;
+}
+server {
+    listen 443 ssl;
+    server_name tree.mumao.cc;
+    if ($host != tree.mumao.cc) { return 421; }
+    ssl_certificate /etc/nginx/tls/tree/fullchain.pem;
+    ssl_certificate_key /etc/nginx/tls/tree/privkey.pem;
+    ssl_protocols TLSv1.2 TLSv1.3;
+    access_log /var/log/nginx/tree-access.log tree_safe;
+    # Standard nginx error lines can carry the full URI and the upstream URL.
+    error_log /dev/null emerg;
+    client_max_body_size 64k;
+    client_body_buffer_size 64k;
+    client_body_timeout 12s;
+    location / {
+        proxy_http_version 1.1;
+        proxy_set_header Connection "";
+        proxy_pass_request_headers off;
+        proxy_set_header Host WORKER_FQDN;
+        proxy_set_header Content-Type $http_content_type;
+        proxy_set_header Origin $http_origin;
+        proxy_set_header Cookie $tree_cookie;
+        proxy_set_header Authorization $http_authorization;
+        # Original TCP peer even if a different vhost uses the realip module.
+        proxy_set_header X-Tree-Client-IP $realip_remote_addr;
+        proxy_set_header X-Real-IP $realip_remote_addr;
+        proxy_set_header X-Forwarded-For $realip_remote_addr;
+        proxy_set_header X-Forwarded-Proto https;
+        # File has one directive: proxy_set_header X-Tree-Proxy "<secret>";
+        include /etc/nginx/tree-private/proxy-header.conf;
+        proxy_ssl_server_name on;
+        proxy_ssl_name WORKER_FQDN;
+        proxy_ssl_verify on;
+        proxy_ssl_verify_depth 5;
+        proxy_ssl_trusted_certificate /etc/ssl/certs/ca-certificates.crt;
+        proxy_ssl_session_reuse on;
+        proxy_connect_timeout 8s;
+        proxy_send_timeout 20s;
+        proxy_read_timeout 25s;
+        proxy_next_upstream off;
+        proxy_cache off;
+        proxy_buffering off;
+        proxy_redirect off;
+        proxy_pass https://tree_worker;
+    }
+}

@@ -1,149 +1,132 @@
-# 上线手册
+# tree.mumao.cc 上线手册
 
-> 本 PR **没有**做过以下任何操作：正式部署、远程数据库迁移、设置 Secrets、发送真实邮件、修改 DNS。下面的步骤都需要你确认后手动执行。
+运营者逐项验收后开放。原 PR #1 已于 2026-12-11 合并，此手册针对 Phase A 后续 PR。先在 Workers 控制台查看**现在真正生效的版本、路由与 Cron**，GitHub 的合并状态无法证明发布成功。若旧版有流量，先冻结这个 Worker 的写入与定时任务，等待在途邮件结束，或切到下述维护 Worker，再迁移。主站 mumao.cc 使用自己的配置。
 
-## 1. 需要你在控制台完成的事
+## 1. 核对基础设施和额度
 
-### 阿里云（邮件推送 DirectMail，华东 1 杭州）
+| 项目 | 核对内容 |
+|---|---|
+| DNS/入口 | 阿里云 DNS → ECS 上独立的 tree.mumao.cc Nginx vhost → 原生 workers.dev → D1 / DirectMail。主站和权威 DNS 沿用现状。 |
+| D1 | 名称 xmas-tree，ID `8be53617-9b9d-4697-8db9-413a24bde07d`。原 schema.sql 已导入，后续只跑 migrations。 |
+| 邮件 | 杭州 HTTPS API，发件地址 christmas@notify.mumao.cc，显示名「圣诞树来信」。检查发信域名验证、SPF/DKIM、退信和投诉，RAM 仅需 dm:SingleSendMail。 |
+| 数量 | 生产默认 DAILY_MAIL_LIMIT=0，所有真实发送关闭。本人核对控制台**实际可发送上限、剩余免费量、同账号其他发信及费用**，再确定本项目每日总额度与拆信预留。DIGEST_RESERVE 限制所有非拆信类型，必须小于实际日额度才有验证码可用。 |
+| 备案 | BEIAN_HOSTS 默认为空。核对网站及主体备案、公安备案、交互服务、个人信息境外处理、运营主体和投诉渠道，确认适用后开放。详见 [平台与备案依据](docs/platform-limits.md)。 |
 
-1. 发信域名 `notify.mumao.cc`：确认 SPF、DKIM（以及 MX，如控制台要求）都显示「验证通过」。建议同时加一条 DMARC 记录（`_dmarc.notify.mumao.cc TXT "v=DMARC1; p=none"`），能明显提高 QQ、网易邮箱的收信率。
-2. 发信地址 `christmas@notify.mumao.cc`：类型选 **触发邮件**，状态正常。代码里 `ReplyToAddress=false`，不需要配置回信地址。
-3. RAM 用户：只授予 `dm:SingleSendMail`。如果 AccessKey 曾经出现在聊天、截图或代码里，**换一把新的**。
-4. 在控制台查看你账号的**每日免费额度 / 日发送上限**，把 `wrangler.toml` 里的 `DAILY_MAIL_LIMIT` 改成比它略小的数（目前默认 180，我没有核实你账号的实际额度）。
-5. 上线前用控制台的「发送测试」或 OpenAPI Explorer 给自己的 QQ 邮箱、Gmail 各发一封，确认能进收件箱、没进垃圾箱。**本 PR 没有验证过真实投递。**
+## 2. 隔离预览与首次安全状态
 
-### 备案图标
-仓库里**没有**公安联网备案图标，我也没有自己画一个。请从全国互联网安全管理服务平台（beian.mps.gov.cn）下载官方图标，保存为 `public/img/gongan-beian.png`。放进去之后页脚会自动显示图标；没有这个文件时只显示文字，不会出现破图。
+1. Workers → 项目 → Settings → Build。仓库绑定 Mumao233/xmas-tree，生产分支 **main**，根目录 `/`。关闭所有非生产分支 / PR Preview 触发器。正式 deploy command 为 `npx --no-install wrangler deploy`。先关闭自动生产部署或暂停触发器，直到安全状态和迁移完成。仅授权 GitHub 仓库不会证明触发器或发布已正确配置。
+2. 运行时 `preview_urls=false`、`run_worker_first=true`。Wrangler 的 build.command 检查 Workers Builds 的分支变量，非 main 的托管构建会退出。控制台 Preview trigger 是独立的设置。要另开预览必须另设 Worker、D1、测试 Secrets 和模拟发信。
+3. 新 Worker 首次可在控制台建立**同名维护 Worker**，只返回固定 503，例如 `export default {fetch(){return new Response("Maintenance",{status:503})}}`。不给它静态资产、Cron 或数据库。已有 Worker 若正运行旧代码，在独立维护窗口切到这个状态并停旧 Cron。确认 workers.dev 上游全名，填入 wrangler.toml 的 WORKER_UPSTREAM_HOST。该环境变量必须与 Nginx 模板三处上游名一致。生产空值会关闭所有路由与定时业务。
+4. 避免通过普通 secret put 在旧应用上逐个激活不完整配置。它会产生并部署版本。只有已核对维护 Worker 时才执行下一节；若使用 versions secret put，需明确版本并单独批准切换。阿里云 DNS 继续负责 tree.mumao.cc，不在 Cloudflare 添加这个域的 Custom Domain。
 
-### Cloudflare
+[Workers Secrets](https://developers.cloudflare.com/workers/configuration/secrets/) · [Workers Builds](https://developers.cloudflare.com/workers/ci-cd/builds/configuration/) · [静态路由](https://developers.cloudflare.com/workers/static-assets/routing/worker-script/)
 
-1. **Secrets**（Workers → xmas-tree → Settings → Variables and Secrets，或用下面的命令）。
-2. **自定义域名**：Workers → xmas-tree → Settings → Domains & Routes → Add → Custom domain → `tree.mumao.site`（需要 `mumao.site` 在 Cloudflare DNS 上）。
-3. **Git 自动部署（Workers Builds）**：
-   - Build command：留空
-   - Deploy command：`npx wrangler deploy`
-   - Root directory：`/`
-   - Production branch：`main`
-   - **建议关闭「非生产分支构建」**，或者知道它的含义：PR 分支的预览版本和生产环境**共用同一个 D1 数据库**。
-   - Workers Builds **不会**执行数据库迁移，迁移必须在合并之前手动执行（见第 3 节顺序）。
-4. Cron Triggers 由 `wrangler.toml` 的 `[triggers]` 在部署时自动写入：`*/10 * * * *` 和 `*/2 12-15 24 12 *`。部署后在 Settings → Triggers 里确认能看到这两条。
+## 3. Windows PowerShell
 
-## 2. Secrets 配置命令
+在指定仓库的项目根目录执行。首次发布前核对当前 Git HEAD、后续 PR 的检查与已提交的 wrangler.toml 设置。准备阶段不运行以下标为生产的命令。
 
-```bash
-npx wrangler secret put ALIYUN_ACCESS_KEY_ID
-npx wrangler secret put ALIYUN_ACCESS_KEY_SECRET
-npx wrangler secret put IP_SALT        # 随机长字符串，例如 openssl rand -base64 32
-npx wrangler secret put UNSUB_SECRET   # 另一个随机长字符串
-npx wrangler secret put ADMIN_TOKEN    # 查看举报、删除内容、诊断邮件都需要它，建议设置
+```powershell
+# 本地，Node 24。每一条成功后再继续。
+npm ci
+npm test
+npx --no-install playwright install chromium webkit
+npm run test:e2e
+node scripts/test-migrations.mjs
+npm run check
+npx --no-install wrangler deploy --dry-run
 ```
 
-`wrangler.toml` 里还有两个**需要你确认后再改**的普通变量：
+生产 Secrets 各自独立。用密码管理器生成随机值，PROXY_SECRET 使用 32–128 位 Base64URL 或 64 位十六进制，ECS 上保存同一份值。其他随机秘密至少 32 字节。交互提示内粘贴，避免在命令行、配置仓库或聊天中填写值。IP_SALT 用于访问数据假名化；EMAIL_CODE_SECRET 用于低熵验证码 HMAC；UNSUB_SECRET 分用途签署退订与限时只读凭证。更换后会使既有对应凭证失效。ADMIN_TOKEN 只用于管理端 Bearer 认证。
 
-| 变量 | 当前值 | 含义 |
-|---|---|---|
-| `PURGE_AFTER` | `2027-01-24T16:00:00Z`（北京 2027-01-25 00:00） | 到点后停止接受新树和新留言，定时任务删除全部数据。隐私政策里写的保存期限就是它，改了要同步改 `public/privacy.html` |
-| `BEIAN_HOSTS` | 注释掉（不展示备案号） | 确认 `tree.mumao.site` 在备案范围内后，取消注释，值为 `tree.mumao.site` |
-| `REPORT_NOTIFY_EMAIL` | 未设置 | 收举报通知的邮箱（你自己的）。设置后，每条新举报发一封提醒，不含举报正文 |
+```powershell
+# 生产；只在维护状态下，由运营者手动执行
+npx --no-install wrangler secret put ALIYUN_ACCESS_KEY_ID
+npx --no-install wrangler secret put ALIYUN_ACCESS_KEY_SECRET
+npx --no-install wrangler secret put IP_SALT
+npx --no-install wrangler secret put EMAIL_CODE_SECRET
+npx --no-install wrangler secret put UNSUB_SECRET
+npx --no-install wrangler secret put ADMIN_TOKEN
+npx --no-install wrangler secret put PROXY_SECRET
+npx --no-install wrangler secret list
+```
 
-命令会提示你粘贴值，值不会出现在命令行历史里。**不要**把它们写进 `wrangler.toml`、`.dev.vars` 或提交到 GitHub。
-
-`IP_SALT` 上线后不要再改：改了之后，已有的验证码和限流计数都会失效（不影响树和留言）。
-
-## 3. 上线顺序
-
-```bash
-# 0. 本地确认
-npm ci && npm test && npm run check
-
-# 1. 备份生产库（文件写到 backups/，已在 .gitignore 里）
-mkdir -p backups && npm run db:backup
-
-# 2. 先看要执行哪些迁移，再执行
-npx wrangler d1 migrations list xmas-tree --remote
+```powershell
+# 生产；备份目录事先限制为运营者可读，确保磁盘加密，记录恢复点
+npm run db:backup -- D:\private-backups\xmas-tree
+Get-ChildItem D:\private-backups\xmas-tree -Filter *.sql | Sort-Object LastWriteTime -Descending | Select-Object -First 1 | Get-FileHash -Algorithm SHA256
+npx --no-install wrangler d1 time-travel info xmas-tree
+npx --no-install wrangler d1 migrations list xmas-tree --remote
 npm run db:migrate:remote
-#    0001 是原 schema（全部 IF NOT EXISTS，对已初始化的库是空操作，只是记账）
-#    0002 只做 ADD COLUMN / CREATE TABLE / 回填 char_count，不删不改旧数据
-#    0003 新建 reports 表（联系 / 举报）
-
-# 3. 设置 Secrets（第 2 节）
-
-# 4. 合并 PR → Workers Builds 自动部署
-#    （或者手动：npm run deploy）
-
-# 5. 冒烟测试：建一棵树 → 验证自己的邮箱 → 换个浏览器挂球 → 看主人页的来信动态和提醒邮件
-#    诊断：curl -H "Authorization: Bearer $ADMIN_TOKEN" https://tree.mumao.site/api/admin/mail
+npx --no-install wrangler d1 migrations list xmas-tree --remote
+npx --no-install wrangler d1 execute xmas-tree --remote --command "SELECT count(*) AS pending_legacy_counts FROM legacy_lengths"
 ```
 
-**顺序不能反**：新代码依赖 0002 新增的列，先部署再迁移，挂球接口会报错。
+**迁移与回退。** 0001 为已有基线记账，0002–0003 引入验证、来信计数、队列、举报。0004 废弃老算法的短期验证码，已验证邮箱继续有效。0005 将旧的发送中任务保守计为可能受理，回填摘要待办。0006 为举报删除关联建立索引。0007 给主人轮询建立修订号，原库留言的精确字素数在已索引的清单中等待后台逐批回填，每轮至多 12 条。0008 为过期验证码及限流计数建立维护索引。后台维护完成的判据为 legacy_lengths=0；在此之前避免对外开放和宣称旧数据计数已校正。
 
-## 4. 运营：举报和删除
+Wrangler 以 d1_migrations 记账；完整重跑由工具跳过已记账文件。不要手工再次运行含 ALTER TABLE 的原始 SQL。单次迁移失败会回滚该文件；此前成功文件已生效。记录报错、账本与备份，保持维护状态，在本地恢复副本重演后再修复。代码回退优先切到**存在同一代理门禁的验证版本**或 503 维护 Worker。旧发送程序不识别新租约，回退旧程序时不能同时开放业务或 Cron。Time Travel 恢复或导入备份是覆盖性的数据操作，应核对时间点、另存当前备份、批准之后才执行。恢复会重新引入之后删除的内容并回退邮件流水，必须在关闭发信时核查删除请求、额度和外发历史。备份有自己的访问和删除周期。
 
-举报只存在数据库里，网站没有管理后台，用 `ADMIN_TOKEN` 通过接口处理：
+## 4. ECS 连通性与 Nginx
+
+先从**这台 ECS**测上游 DNS、TLS 和 HTTP。WORKER_FQDN 改成控制台显示的全名；不要猜账号子域名。无认证在正式程序下预期 403，尚未配置齐时预期 503；在维护 Worker 阶段预期 503。
 
 ```bash
-H="Authorization: Bearer $ADMIN_TOKEN"; S=https://tree.mumao.site
-curl -H "$H" $S/api/admin/reports                       # 未处理的举报（?status=all 看全部）
-curl -H "$H" -X POST -H 'content-type: application/json' -d '{}' $S/api/admin/messages/<留言id>/delete
-curl -H "$H" -X POST -H 'content-type: application/json' -d '{}' $S/api/admin/trees/<树id>/delete
-curl -H "$H" -X POST -H 'content-type: application/json' -d '{"note":"已删除"}' $S/api/admin/reports/<举报id>/resolve
+upstream='填入实际的原生上游全名'
+dig +time=3 +tries=2 "$upstream" A
+openssl s_client -connect "$upstream:443" -servername "$upstream" -verify_hostname "$upstream" -verify_return_error -brief </dev/null
+for i in $(seq 1 10); do
+  curl --proto '=https' -sS -o /dev/null --connect-timeout 5 --max-time 15 \
+    -w 'status=%{http_code} dns=%{time_namelookup} tcp=%{time_connect} tls=%{time_appconnect} ttfb=%{time_starttransfer} total=%{time_total}\n' \
+    "https://$upstream/style.css"
+done
+nginx -v
+nginx -V 2>&1
 ```
 
-隐私政策承诺了「通过联系 / 举报提交删除请求，我们核实后删除」。上线期间请至少每天看一次，或者配置 `REPORT_NOTIFY_EMAIL`。
+模板见 [tree.conf.template](deploy/nginx/tree.conf.template)。放进现有 http {} 的 include 目录。要求开源 Nginx **1.27.3 或更高**及 http_realip_module；上游 `resolve` + shared zone 支持运行时更新地址与连接复用。确认 ECS 系统 CA 路径、VPC resolver、TLS 模块和目录权限。较低版本先在独立环境验证兼容升级，保持本站关闭。不要在系统上直接覆盖主站文件。若 ECS 前还有其他负载均衡，本模板会按连接对端识别 IP，需要另行确认可信网络拓扑。[Nginx upstream](https://nginx.org/en/docs/http/ngx_http_upstream_module.html#server)
 
-## 5. 回滚
+```bash
+# 在 ECS 的 root 交互式 bash 里操作，禁用 shell tracing
+set +x
+install -d -m 700 /etc/nginx/tree-private
+umask 077
+read -rsp '粘贴同一 PROXY_SECRET: ' tree_secret && echo
+if [[ "$tree_secret" =~ ^[A-Za-z0-9_-]{32,128}$ ]]; then
+  printf 'proxy_set_header X-Tree-Proxy "%s";\n' "$tree_secret" > /etc/nginx/tree-private/proxy-header.conf
+else
+  echo '格式不符，停止安装'; unset tree_secret; exit 1
+fi
+unset tree_secret
+```
 
-- **代码回滚**：Workers → xmas-tree → Deployments → 选上一个版本 → Rollback，或 `npx wrangler rollback`。0002 只是新增列和表，旧代码不读它们，所以只回滚代码、不回滚数据库是安全的。
-- **数据回滚**：D1 Time Travel 可以把整个库恢复到过去 7 天（免费版）内的任意时间点：
-  ```bash
-  npx wrangler d1 time-travel info xmas-tree --timestamp=2026-12-20T10:00:00+08:00
-  npx wrangler d1 time-travel restore xmas-tree --timestamp=2026-12-20T10:00:00+08:00
-  ```
-  恢复会覆盖之后写入的所有留言，只在数据被破坏时使用。第 3 步导出的 SQL 是额外的保险。
-- 0002 没有提供「down」迁移：删列会丢数据，而旧代码本来就不需要回退结构。
+先为 tree.mumao.cc 取得独立证书。可用阿里云 DNS-01 验证签发，站点 A 记录尚未切流时也可完成。将 fullchain.pem、privkey.pem 放入模板列出的目录并限制私钥读取权限。选择站点自己的配置备份名，验证 `nginx -t` 后平滑重载。勿把 `nginx -T`、调试转储或密钥文件发到工单。生产普通访问日志只写时间、方法、状态、字节、耗时。敏感 URI、查询、请求体、Referer、Cookie、代理密钥不写入；本站 error_log 禁止转储请求行。另核对 ECS 默认 vhost、上层日志采集、Cloudflare Logpush/Trace 等是否另存完整请求。
 
-## 6. 邮件发送的可靠性设计
+```bash
+# 已用真实上游替换模板全部 WORKER_FQDN，且已核准 CA/DNS/TLS 路径
+sudo nginx -t && sudo systemctl reload nginx
+# 本机经正式 Host、SNI、证书及密钥路径探测，DNS 尚不必对外
+for i in $(seq 1 10); do
+  curl --proto '=https' --resolve tree.mumao.cc:443:127.0.0.1 --connect-timeout 5 --max-time 20 \
+    -sS -o /dev/null -w 'status=%{http_code} tls=%{time_appconnect} ttfb=%{time_starttransfer} total=%{time_total}\n' \
+    https://tree.mumao.cc/style.css
+done
+```
 
-| 情况 | 新来信提醒 | 平安夜拆信 |
-|---|---|---|
-| 成功 | `sent` | `sent` |
-| 被限流（Throttling 类错误码） | 指数退避重试，最多 6 次 | 同左 |
-| 额度用完（Quota / Limit 类错误码，或本地计数到 `DAILY_MAIL_LIMIT`） | 第二天北京时间 00:05 之后补发，不计失败 | 同左 |
-| 结果不确定（超时、网络中断、5xx、Worker 在发送中途被终止） | 标记 `uncertain`，**不重试** | **重试 1 次**，之后标记 `uncertain` |
-| 永久错误（地址无效等） | `failed` | `failed` |
+认证后静态文件应返回 200。Worker API 与主人/退订/邮件页 private, no-store、no-referrer；Nginx 关闭 proxy_cache 与自动上游重试，公开静态文件仍可由浏览器按资源响应缓存。DNS、TLS、HTTP、首字节或多轮探测失败时保存上面的**无隐私指标**和 ECS 地域、Nginx 版本，保持入口维护，复查 DNS、路由、防火墙和证书链。紧急关闭时仅将 tree 的 HTTPS location 换为固定 503，再执行 nginx -t 与 reload；回滚以该站点原始模板备份恢复，停 Worker Cron/发信需要在 Cloudflare 单独处理。
 
-- **阿里云 SingleSendMail 没有幂等参数**（文档里没有 ClientToken 之类的字段），所以「请求发出去了但没收到响应」时，无法知道对方是否已受理。策略是：提醒少一封没关系，所以不重试；拆信邮件宁可重复一封也不能漏，所以重试一次。网页上的拆信不依赖邮件，到点就能看。
-- 阿里云公开文档只列了少量错误码，限流和额度错误是按错误码里的关键词归类的。上线后如果在诊断接口里看到没归对类的 `last_error`，告诉我具体的错误码，我把它加进分类。
-- 新来信提醒是「至多一次」：发信前先推进游标，即使 Worker 在发送途中被杀，也不会把同一批信再提醒一遍。
-- 每次 Worker 调用最多领 15 个任务，并按 D1 查询预算（默认 40 次，免费版上限 50）动态减少；平安夜那几个小时每 2 分钟跑一次，拆信邮件优先于提醒。
-- 用量超过 `DAILY_MAIL_LIMIT - DIGEST_RESERVE` 后暂停新来信提醒，把余量留给验证码和拆信邮件。
-- 日志（Workers Logs）里只记录任务 id、类型、结果和错误码，不记录邮箱、验证码、主人 key 和留言正文。
+## 5. 发布和开放
 
-## 7. 剩余风险
+1. 运营者核对生产安全配置及真实额度，确认待合并 PR 的检查全部通过、备份已验证、迁移账本完整。合并后由 main 的 Workers Builds 运行发布。记录真实部署 ID 和提交 SHA；失败则保留维护入口。
+2. 在控制台确认 workers.dev 上游、无其他域名绕过、两个 UTC Cron。直连动态页与静态文件均应拒绝。核对后台诊断待办、错误、余额、历史计数修复完成。用 ECS 本机的 `--resolve` 做认证后检查，再由阿里云 DNS 给 tree 的 A 记录指向 ECS。IPv6 可用且监听/证书完成前不要加 AAAA。仅本机通过时不能推断校园网、运营商网络或微信可用。
+3. 在正式开放前，限制新站点的验收来源，使用本人授权的测试邮箱验证 DirectMail，避免从真实访客产生测试邮件。按建树→验证码→确认信→合并提醒→退订逐项核对服务商受理、实际投递、垃圾箱、时间、模板和链接。生产拆信邮件只能在固定解锁时刻之后验收。后台受理成功不等于收件箱收到。
+4. 运营者使用浏览器或安全 HTTP 客户端访问 GET /api/admin/mail。以 Authorization: Bearer 传管理令牌，PowerShell 7 可用以下交互方式。观察 byStatus、recent、quota、maintenance，若积压增加而额度归零，按北京时间次日补发；若有 uncertain，查询 DirectMail 服务商记录再处置，勿手动重发整个队列。
 
-1. **真实邮件投递没有测试过**。签名算法用阿里云文档里的官方示例逐字节校验过，但没有调用过真实接口。第一次上线请先给自己发。
-2. **Workers 免费版每次调用 10ms CPU**。平安夜一批 15 封邮件的模板拼接和签名估计在这个范围内，但没有在生产环境实测。日志里如果出现 `exceededCpu`，把 `MAIL_BATCH` 调小。
-3. **额度数字是猜的**：`DAILY_MAIL_LIMIT=180` 要按你的控制台改。
-4. **国内访问 Cloudflare**：`tree.mumao.site` 在部分国内网络下可能比较慢，`*.workers.dev` 基本打不开。
-5. **字数统计**：浏览器和 Workers 的 `Intl.Segmenter` 对极新的 Emoji 可能有细微差异，以后端为准。迁移前的旧留言按码点回填字数。
-6. **共享 IP**：主要靠 HttpOnly 的匿名会话 cookie 区分用户。有人反复清 cookie 时，只受「同一 IP 对同一棵树每 10 分钟 60 个」的限制；新来信提醒最多 30 分钟一封，所以不会变成邮件轰炸。
-7. **没有内容审核和人机验证**。公开推广的话，建议加 Cloudflare Turnstile，再加一个举报入口。
-8. 主人链接泄露等于主人权限泄露（和以前一样）。可以加一个「重置主人链接」功能，这次没有做。
+```powershell
+$adminToken = Read-Host '管理令牌' -AsSecureString
+Invoke-RestMethod 'https://tree.mumao.cc/api/admin/mail' -Authentication Bearer -Token $adminToken
+Remove-Variable adminToken
+```
 
-## 8. 上线前需要你本人确认的合规事项
+5. 真机验收 iOS 微信和 Android 微信。分别走建树、保存主人链接、匿名/署名长文本输入、键盘遮挡、页面返回及重新进入、复制降级、海报长按保存、扫码回公开树、弱网重试、设置/解绑。正式解锁后验主人导出及大树分图。微信右上角菜单的分享表现由客户端决定。公开页提供 OG，未接入微信登录、订阅或官方 JS-SDK。
+6. 核对投诉值班与处理、保留期和备份销毁时间、数据跨境及备案，解除验收来源限制后才开放。网站独立开关见 README。发生问题时先关闭相关功能或该站点访问，再决定是否回滚。真实 ECS 时延、真实收件、额度、备案、自动部署设置和微信真机都以本人验收记录为准。
 
-我不是律师，下面这些是根据代码实际做的事情整理出来的问题，需要你向备案接入商、管局或专业人士确认。在确认之前，`BEIAN_HOSTS` 保持注释状态。
-
-### 备案
-1. **域名覆盖范围**：`粤ICP备2026191714号-1` 对应的网站域名是 `mumao.site` 吗？`tree.mumao.site` 是它的子域名，一般被认为在覆盖范围内，但请在 ICP 查询平台上确认。如果备案的是 `mumao.cc` 之类的其他域名，就**不能**在 `tree.mumao.site` 上挂这个备案号。
-2. **接入商和实际托管不一致**：ICP 备案是通过某个境内云服务商（接入商）办理的，接入商通常要求网站实际托管在它的境内服务器上。本站托管在 Cloudflare（境外），可能被核查为「接入信息不符」或「空壳备案」。请先问清楚你的接入商。
-3. **个人备案和交互功能**：本站的核心功能是访客留言（用户生成内容），还支持匿名。多地管局要求个人主体备案的网站不得开设论坛、留言板、评论等交互式栏目。请确认备案主体类型，以及备案时填写的「网站服务内容」是否允许这些功能。
-4. **公安联网备案**：备案时是否勾选了「交互式服务」？如果提供交互式服务，可能需要补充安全评估等材料。备案信息要和网站实际功能一致。
-5. **跟帖评论类服务的实名要求**：国内对互联网跟帖评论服务有「后台实名、前台自愿」的要求。本站的留言不做任何实名验证，匿名留言连昵称都不保存。这一点是否适用、要不要加手机号验证之类的环节，需要你判断。
-
-### 个人信息
-6. **数据出境**：所有数据存储在 Cloudflare 的境外数据中心。隐私政策和建树、挂球按钮下方都写明了这一点，但《个人信息保护法》对向境外提供个人信息要求「单独同意」，目前的提交即同意可能不够，可以考虑加一个单独的勾选框。
-7. **保存期限**：`PURGE_AFTER` 定在北京时间 2027-01-25 00:00，请确认。另外，迁移前用 `npm run db:backup` 导出的备份文件也要在这个日期前删掉，隐私政策才说得通。
-8. **联系渠道**：隐私政策和使用须知把「联系 / 举报」表单作为唯一的联系渠道。如果想公开一个邮箱，需要先准备一个真正能收信的地址（`notify.mumao.cc` 目前只用来发信），我再加进页面。
-9. **运营者身份**：隐私政策里写的是「个人运营」。如果备案主体是企业，或者你希望写上真实名称，告诉我再改。
-10. **未成年人**：页面提示未满 14 周岁需要监护人同意。如果预计会有大量中学生使用，可能需要更完整的未成年人保护措施。
+[迁移机制](https://developers.cloudflare.com/d1/reference/migrations/) · [D1 Time Travel](https://developers.cloudflare.com/d1/reference/time-travel/) · [Cron Triggers](https://developers.cloudflare.com/workers/configuration/cron-triggers/)
