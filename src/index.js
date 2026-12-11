@@ -598,13 +598,15 @@ async function deleteTreeByOwner(c, id) {
   if (tree instanceof Response) return tree;
   const body = await readBody(c.request);
   if (normalizeText(body?.confirm) !== tree.name) return json({ error: "输入的树名不一致" }, 400);
-  await deleteTree(c.db, id);
+  await deleteTree(c.db, id, c.now);
   return json({ ok: true });
 }
 
 // 按外键依赖顺序删除一棵树的全部数据
-export async function deleteTree(db, id) {
+export async function deleteTree(db, id, now = Date.now()) {
   await db.batch([
+    db.stmt(`UPDATE reports SET tree_id=NULL, message_id=NULL, ${reportRemovalFields}
+      WHERE tree_id=? OR message_id IN (SELECT id FROM messages WHERE tree_id=?)`, now, id, id),
     db.stmt("DELETE FROM mail_jobs WHERE tree_id = ?", id),
     db.stmt("DELETE FROM email_verifications WHERE tree_id = ?", id),
     db.stmt("DELETE FROM messages WHERE tree_id = ?", id),
@@ -664,25 +666,46 @@ async function adminReports(c) {
   return json({ reports: rows.map(({ ip_hash, ...r }) => r) });
 }
 
+// Open cases remain actionable after deletion. Closed cases retain a minimal handling receipt.
+const reportRemovalFields = `content_removed_at=COALESCE(content_removed_at,?), ip_hash=NULL,
+  detail=CASE WHEN status='open' THEN detail END, contact=CASE WHEN status='open' THEN contact END,
+  note=CASE WHEN status='open' THEN note END`;
+
 async function adminResolveReport(c, id) {
   if (!(await isAdmin(c))) return json({ error: "Not found" }, 404);
   const body = await readBody(c.request);
-  await c.db.run("UPDATE reports SET status = 'resolved', note = ?, handled_at = ? WHERE id = ?",
-    normalizeText(body?.note).slice(0, 200) || null, c.now, Number(id));
+  if (!body) return json({ error: "请求格式不对" }, 400);
+  const note = normalizeText(body.note);
+  if (countChars(note) > 200) return json({ error: "处理备注最多 200 字" }, 400);
+  const parsed = Number(id);
+  if (!Number.isSafeInteger(parsed) || parsed <= 0) return json({ error: "举报不存在" }, 404);
+  const updated = await c.db.run(
+    `UPDATE reports SET status='resolved', handled_at=?, ip_hash=NULL,
+       note=CASE WHEN content_removed_at IS NULL THEN ? END,
+       detail=CASE WHEN content_removed_at IS NULL THEN detail END, contact=NULL
+     WHERE id=? AND status='open'`, c.now, note || null, parsed,
+  );
+  if (!updated.meta.changes) {
+    const exists = await c.db.first("SELECT id FROM reports WHERE id=?", parsed);
+    return exists ? json({ error: "这条举报已处理" }, 409) : json({ error: "举报不存在" }, 404);
+  }
   return json({ ok: true });
 }
 
 async function adminDeleteMessage(c, id) {
   if (!(await isAdmin(c))) return json({ error: "Not found" }, 404);
-  const r = await c.db.run("DELETE FROM messages WHERE id = ?", Number(id));
-  console.log(JSON.stringify({ evt: "admin_delete_message", id: Number(id), changes: r.meta.changes }));
-  return json({ ok: true, deleted: r.meta.changes });
+  const parsed = Number(id);
+  if (!Number.isSafeInteger(parsed) || parsed <= 0) return json({ error: "留言不存在" }, 404);
+  const [, deleted] = await c.db.batch([
+    c.db.stmt(`UPDATE reports SET message_id=NULL, ${reportRemovalFields} WHERE message_id=?`, c.now, parsed),
+    c.db.stmt("DELETE FROM messages WHERE id=?", parsed),
+  ]);
+  return json({ ok: true, deleted: deleted.meta.changes });
 }
 
 async function adminDeleteTree(c, id) {
   if (!(await isAdmin(c))) return json({ error: "Not found" }, 404);
-  await deleteTree(c.db, id);
-  console.log(JSON.stringify({ evt: "admin_delete_tree", id }));
+  await deleteTree(c.db, id, c.now);
   return json({ ok: true });
 }
 
