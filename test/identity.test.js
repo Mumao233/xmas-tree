@@ -65,6 +65,29 @@ describe("Address-bound challenges and confirmation", () => {
     expect(outbox("created").at(-1).to).toBe(next.email);
   });
 
+  it("does not let a delayed resend replace a newer challenge after reading stale mailbox state", async () => {
+    const t = await makeTree();
+    let signal, release;
+    const waiting = new Promise(resolve => { signal = resolve; });
+    const released = new Promise(resolve => { release = resolve; });
+    const delayedDb = {
+      prepare: sql => env.DB.prepare(sql),
+      async batch(statements) {
+        signal();
+        await released;
+        return env.DB.batch(statements);
+      },
+    };
+    const late = start(t, "stale@example.com", { clock: BEFORE + 4 * minute, envOverride: { DB: delayedDb } });
+    await waiting;
+    try {
+      expect((await start(t, "current@example.com", { clock: BEFORE + 2 * minute })).status).toBe(200);
+    } finally { release(); }
+    expect((await late).status).toBe(409);
+    expect(outbox("verify").map(m => m.to)).toEqual(["current@example.com"]);
+    expect(await q("SELECT email FROM email_verifications WHERE tree_id=?", t.id)).toEqual([{ email: "current@example.com" }]);
+  });
+
   it("cleans expired challenge addresses while preserving an unexpired replacement and the active binding", async () => {
     const stale = await makeTree();
     const fresh = await makeTree();

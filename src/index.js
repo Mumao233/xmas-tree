@@ -486,7 +486,9 @@ async function startVerification(c, id, { email, christmas, realtime, version = 
       INSERT INTO email_verifications
         (tree_id, email, email_version, challenge_id, code_hash, want_christmas, want_realtime, attempts, expires_at, last_sent_at, created_at)
       SELECT id, ?, email_version, ?, ?, ?, ?, 0, ?, ?, ? FROM trees
-       WHERE id = ? AND email_version = ? AND NOT EXISTS (
+       WHERE id = ? AND email_version = ?
+         AND COALESCE((SELECT challenge_id FROM email_verifications WHERE tree_id=trees.id), '')=?
+         AND NOT EXISTS (
          SELECT 1 FROM windows JOIN rate_limits USING(key)
           WHERE rate_limits.window_start = windows.win AND rate_limits.count >= windows.cap)
       ON CONFLICT(tree_id) DO UPDATE SET email = excluded.email, email_version = excluded.email_version,
@@ -496,7 +498,7 @@ async function startVerification(c, id, { email, christmas, realtime, version = 
        WHERE email_verifications.last_sent_at <= ?
       RETURNING tree_id`,
       ...windows.flat(), email, challenge, hash, Number(christmas), Number(realtime),
-      c.now + CODE_TTL, c.now, c.now, id, version, c.now - CODE_COOLDOWN),
+      c.now + CODE_TTL, c.now, c.now, id, version, previous?.previous_challenge || "", c.now - CODE_COOLDOWN),
     c.db.stmt(`${cte}
       INSERT INTO rate_limits (key, window_start, count)
       SELECT key, win, 1 FROM windows WHERE EXISTS (
@@ -507,11 +509,13 @@ async function startVerification(c, id, { email, christmas, realtime, version = 
   ]);
   if (!claimed.results.length) {
     const row = await c.db.first(
-      "SELECT t.email_version, v.last_sent_at FROM trees t LEFT JOIN email_verifications v ON v.tree_id=t.id WHERE t.id=?", id,
+      "SELECT t.email_version, v.challenge_id, v.last_sent_at FROM trees t LEFT JOIN email_verifications v ON v.tree_id=t.id WHERE t.id=?", id,
     );
     if (!row || row.email_version !== version) return fail(409, "邮箱状态已更新，请刷新后再试");
     const wait = Math.ceil(((row.last_sent_at || 0) + CODE_COOLDOWN - c.now) / 1000);
-    return wait > 0 ? fail(429, `${wait} 秒后才能重新发送`, { retryAfter: wait }) : fail(429, "验证码发得太频繁了，请稍后再试");
+    if (wait > 0) return fail(429, `${wait} 秒后才能重新发送`, { retryAfter: wait });
+    if ((row.challenge_id || "") !== (previous?.previous_challenge || "")) return fail(409, "验证码状态已更新，请刷新后再试");
+    return fail(429, "验证码发得太频繁了，请稍后再试");
   }
   const guard = {
     sql: "SELECT 1 FROM email_verifications WHERE tree_id=? AND email_version=? AND challenge_id=? AND expires_at>?",
