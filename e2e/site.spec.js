@@ -72,8 +72,9 @@ test("填了邮箱：建树后立刻发验证码，验证后收到含主人链�
   await page.goto(t.owner);
   await page.click("#mailSettings");
   const saveToggle = page.waitForResponse((r) => r.url().endsWith("/settings") && r.request().method() === "POST");
-  await page.uncheck("#sRealtime");
+  await page.locator("label.switch").filter({ has: page.locator("#sRealtime") }).click();
   expect((await saveToggle).ok()).toBe(true);
+  await expect(page.locator("#sRealtime")).not.toBeChecked();
   await expect(page.locator("#sChristmas")).toBeChecked();
   const resend = page.waitForResponse((r) => r.url().endsWith("/email/confirmation"));
   await page.click("#resendConfirmation");
