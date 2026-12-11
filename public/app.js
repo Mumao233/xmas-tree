@@ -1,4 +1,4 @@
-import { STYLES, sceneSVG, computeSlots, ornamentSVG, miniBall } from "/art.js";
+import { STYLES, sceneSVG, computeSlots, slotFor, ornamentSVG, miniBall } from "/art.js";
 import { normalizeText, countChars, formatNumber, MAX_CHARS, MAX_NAME, MAX_CODE_UNITS } from "/text.js";
 
 const app = document.getElementById("app");
@@ -59,7 +59,7 @@ function homePage() {
     ["圣诞快乐", 0], ["小雨", 1], ["班长", 3], ["Claude", 2], ["室友", 4], ["阿杰", 5], ["🎁", 0], ["猫猫", 1],
   ];
   const slots = computeSlots("demo-tree");
-  const orns = demo.map(([n, s], i) => ornamentSVG({ ...slots[i], style: s, label: n, cls: "swing" })).join("");
+  const orns = demo.map(([n, s], i) => ornamentSVG({ ...slotFor(slots, i), style: s, label: n, cls: "swing" })).join("");
   const mine = store.get("my-trees", []);
 
   app.innerHTML = `
@@ -71,7 +71,7 @@ function homePage() {
       <form id="create" autocomplete="off" novalidate>
         <div class="field">
           <label for="name">你的名字</label>
-          <input id="name" type="text" maxlength="40" placeholder="会写在你的树上" required>
+          <input id="name" type="text" placeholder="会写在你的树上" required>
         </div>
         <div class="field">
           <label for="email">你的邮箱（选填，用于接收主人链接、来信提醒和平安夜拆信邮件）</label>
@@ -96,11 +96,12 @@ function homePage() {
     e.preventDefault();
     const btn = $("#create .btn");
     if (btn.disabled) return;
+    if ($("#name").value.length > 256) return ($("#err").textContent = "名字编码过长，请缩短后重试");
     const name = normalizeText($("#name").value);
     const email = emailInput.value.trim();
     const err = (m) => ($("#err").textContent = m);
     if (!name) return err("先写上你的名字");
-    if (countChars(name) > MAX_NAME) return err(`名字最多 ${MAX_NAME} 个字`);
+    if (name.length > 256 || countChars(name) > MAX_NAME) return err(`名字最多 ${MAX_NAME} 个字`);
     if (email && !/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(email)) return err("邮箱格式不太对");
     btn.disabled = true; btn.textContent = "正在种树…"; err("");
     const opts = { email, christmas: $("#optChristmas").checked, realtime: $("#optRealtime").checked };
@@ -330,9 +331,7 @@ function renderTree(state) {
 function drawOrnaments(state, newIds = new Set()) {
   const { slots } = state;
   $("#orns").innerHTML = ornamentList(state).map((o, i) => {
-    const base = slots[i % slots.length];
-    const lap = Math.floor(i / slots.length);
-    const pos = lap ? { x: base.x + ((i * 7) % 11) - 5, y: base.y - 10 * lap } : base;
+    const pos = slotFor(slots, i);
     const cls = ["swing", newIds.has(String(o.id)) ? "drop" : "", state.mineIds.has(o.id) ? "mine" : ""].join(" ");
     return ornamentSVG({ ...pos, style: o.style, label: o.author, id: o.id, cls });
   }).join("");
@@ -559,7 +558,7 @@ function openHang(state) {
       </div>
       <div class="field">
         <label for="author">写在球上的名字</label>
-        <input id="author" type="text" maxlength="40" value="${esc(lastName)}" placeholder="大家都看得到">
+        <input id="author" type="text" value="${esc(lastName)}" placeholder="大家都看得到">
         <label class="check small" style="margin-top:8px"><input id="anon" type="checkbox"> <span>匿名挂（球上写「匿名朋友」，TA 不会知道是谁）</span></label>
       </div>
       <div class="field">
@@ -583,11 +582,12 @@ function openHang(state) {
     const btn = $("button[type=submit]", el);
     if (btn.disabled) return;
     const err = (m) => ($("#herr", el).textContent = m);
-    const name = normalizeText(author.value);
+    if (!anon.checked && author.value.length > 256) return err("名字编码过长，请缩短后重试");
+    const name = anon.checked ? "" : normalizeText(author.value);
     if (content.value.length > MAX_CODE_UNITS) return err("文字编码过长，请缩短组合字符或空白");
     const text = normalizeText(content.value, { multiline: true });
     if (!anon.checked && !name) return err("写上名字，或者选择匿名");
-    if (!anon.checked && countChars(name) > MAX_NAME) return err(`名字最多 ${MAX_NAME} 个字`);
+    if (!anon.checked && (name.length > 256 || countChars(name) > MAX_NAME)) return err(`名字最多 ${MAX_NAME} 个字`);
     if (!text) return err("留言还是空的");
     if (countChars(text) > MAX_CHARS) return err(`最多 ${formatNumber(MAX_CHARS)} 字`);
     btn.disabled = true; btn.textContent = "正在挂…"; err("");

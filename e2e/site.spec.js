@@ -179,9 +179,9 @@ test("本地存储和剪贴板被拒绝时可以取回主人链接，手动选�
 test("微信样式环境中的分享图生成失败后可重试并长按保存", async ({ page }, testInfo) => {
   await page.addInitScript(() => {
     const real = HTMLCanvasElement.prototype.toBlob;
-    let remaining = 2;
+    window.simulateCanvasFailure = true;
     HTMLCanvasElement.prototype.toBlob = function(callback, ...args) {
-      if (remaining > 0) { remaining--; callback(null); return; }
+      if (window.simulateCanvasFailure) { callback(null); return; }
       return real.call(this, callback, ...args);
     };
   });
@@ -189,6 +189,7 @@ test("微信样式环境中的分享图生成失败后可重试并长按保存",
   await page.click("#makeCard");
   await expect(page.locator("#regenCard")).toHaveText("重新生成");
   await expect(page.locator("#downloadCard")).not.toHaveAttribute("href", /.+/);
+  await page.evaluate(() => { window.simulateCanvasFailure = false; });
   await page.click("#regenCard");
   await expect(page.locator("#sharePreview img")).toBeVisible();
   await page.selectOption("#cardStyle", "2");
@@ -296,4 +297,18 @@ test("主人页在隐藏期间暂停刷新，恢复后只进行一次到期检�
   await setHidden(false);
   await page.clock.fastForward(10_000);
   expect(polls.length).toBe(initial + 1);
+});
+
+test("受限 Canvas 的手机浏览器可下载较小海报并解出公开二维码", async ({ page }, testInfo) => {
+  await page.addInitScript(() => {
+    const context = HTMLCanvasElement.prototype.getContext;
+    HTMLCanvasElement.prototype.getContext = function(...args) {
+      if (this.width > 600) return null;
+      return context.apply(this, args);
+    };
+  });
+  const t = await createTree(page, { name: "👨‍👩‍👧‍👦".repeat(12) });
+  await page.click("#makeCard");
+  const qr = await decodeQr(await generateAndDownload(page, testInfo, "small-qr"));
+  expect(qr).toEqual({ text: t.share, width: 540, height: 960 });
 });

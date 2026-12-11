@@ -4,7 +4,7 @@
 // 安全约束：图里只出现公开信息（树名、邀请语、拆信时间、公开链接和它的二维码）。
 // 函数入参里就没有主人 key 和邮箱，二维码内容由 treeId 和 origin 拼出，不读当前地址栏。
 
-import { sceneSVG, computeSlots, ornamentSVG } from "/art.js";
+import { sceneSVG, computeSlots, slotFor, ornamentSVG } from "/art.js";
 
 export const W = 1080;
 export const H = 1920;
@@ -62,19 +62,25 @@ export async function renderShareCard({ origin, treeId, treeName, variant = 0, o
   let tree = null;
   try { tree = await loadTreeImage(treeId, ornaments); } catch { tree = null; }
 
-  // 个别浏览器把 SVG 画进 canvas 后会禁止导出，那就不画插画再来一次
+  // Keep the original poster by default. Some WebViews reject SVG canvas export
+  // or cannot allocate the full surface. Retry with an illustration-free canvas,
+  // then halve both dimensions while retaining the QR quiet zone.
   try {
     return { blob: await draw(spec, qr, tree), spec };
-  } catch (e) {
-    if (!tree) throw e;
-    return { blob: await draw(spec, qr, null), spec };
+  } catch {
+    if (tree) {
+      try { return { blob: await draw(spec, qr, null), spec }; } catch {}
+    }
+    return { blob: await draw(spec, qr, null, 0.5), spec };
   }
 }
 
-async function draw(spec, qr, treeImg) {
+async function draw(spec, qr, treeImg, scale = 1) {
   const canvas = document.createElement("canvas");
-  canvas.width = W; canvas.height = H;
+  canvas.width = W * scale; canvas.height = H * scale;
   const ctx = canvas.getContext("2d");
+  if (!ctx) { canvas.width = canvas.height = 0; throw new Error("canvas unavailable"); }
+  ctx.scale(scale, scale);
   const theme = THEMES[spec.variant % THEMES.length];
 
   // 背景
@@ -149,7 +155,7 @@ async function loadTreeImage(treeId, ornaments) {
   const slots = computeSlots(treeId);
   // 还没有人挂球时放几颗不带名字的装饰球，树不至于光秃秃
   if (!ornaments.length) ornaments = [0, 1, 2, 3, 4, 5, 1, 3].map((style) => ({ style }));
-  const balls = ornaments.slice(0, 24).map((o, i) => ornamentSVG({ ...slots[i % slots.length], style: o.style || 0 })).join("");
+  const balls = ornaments.slice(0, 24).map((o, i) => ornamentSVG({ ...slotFor(slots, i), style: o.style || 0 })).join("");
   // 截取场景中间（屋顶灯串到礼物），比例与画框一致 740:1036 ≈ 400:560
   const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="740" height="1036" viewBox="0 60 400 560">${sceneSVG()}<g>${balls}</g></svg>`;
   const url = URL.createObjectURL(new Blob([svg], { type: "image/svg+xml" }));
