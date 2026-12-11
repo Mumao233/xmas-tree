@@ -698,9 +698,9 @@ async function adminDeleteMessage(c, id) {
   if (!Number.isSafeInteger(parsed) || parsed <= 0) return json({ error: "留言不存在" }, 404);
   const [, deleted] = await c.db.batch([
     c.db.stmt(`UPDATE reports SET message_id=NULL, ${reportRemovalFields} WHERE message_id=?`, c.now, parsed),
-    c.db.stmt("DELETE FROM messages WHERE id=?", parsed),
+    c.db.stmt("DELETE FROM messages WHERE id=? RETURNING id", parsed),
   ]);
-  return json({ ok: true, deleted: deleted.meta.changes });
+  return json({ ok: true, deleted: deleted.results.length });
 }
 
 async function adminDeleteTree(c, id) {
