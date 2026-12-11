@@ -329,3 +329,9 @@ button.chip { font-family: var(--font); cursor: pointer; }
 .code-row input::placeholder { letter-spacing: 0; font: 600 15px var(--font); }
 .agree { margin: 10px 0 0; font-size: 12px; color: var(--muted); text-align: center; line-height: 1.6; }
 .agree a { color: var(--ink); font-weight: 700; }
+
+[hidden] { display: none !important; }
+.sheet { padding-bottom: max(24px, env(safe-area-inset-bottom)); }
+.topbar { padding-top: env(safe-area-inset-top); }
+.sheet select, .sheet input[type=email], .sheet input[type=text] { font-size: 16px; }
+#manualCopy textarea { width: 100%; overflow-wrap: anywhere; }

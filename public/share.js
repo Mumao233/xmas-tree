@@ -25,7 +25,10 @@ const FONT = '"PingFang SC", "HarmonyOS Sans SC", "MiSans", "Microsoft YaHei", "
 
 export function shareUrlFor(origin, treeId) {
   if (!/^[A-Za-z0-9]{4,16}$/.test(treeId)) throw new Error("bad tree id");
-  return `${String(origin).replace(/\/+$/, "")}/t/${treeId}`;
+  const base = new URL(origin);
+  const local = base.protocol === "http:" && ["localhost", "127.0.0.1", "[::1]"].includes(base.hostname);
+  if ((!local && base.protocol !== "https:") || base.pathname !== "/" || base.username || base.password || base.search || base.hash) throw new Error("bad site URL");
+  return `${base.origin}/t/${treeId}`;
 }
 
 // 画面里会出现的全部文字，测试会检查这里不含主人 key、邮箱
@@ -132,9 +135,13 @@ async function draw(spec, qr, treeImg) {
   fitText(ctx, spec.texts.link, W / 2, qy + size + 98, cw - 120, 500, 26);
 
   return new Promise((resolve, reject) => {
+    const release = () => { canvas.width = canvas.height = 0; };
     try {
-      canvas.toBlob((b) => (b ? resolve(b) : reject(new Error("toBlob failed"))), "image/png");
-    } catch (e) { reject(e); }
+      canvas.toBlob((blob) => {
+        release();
+        if (blob) resolve(blob); else reject(new Error("toBlob failed"));
+      }, "image/png");
+    } catch (error) { release(); reject(error); }
   });
 }
 
@@ -185,7 +192,7 @@ function fitText(ctx, text, x, y, maxW, weight, size) {
   ctx.font = `${weight} ${s}px ${FONT}`;
   while (ctx.measureText(text).width > maxW && s > 18) { s -= 2; ctx.font = `${weight} ${s}px ${FONT}`; }
   ctx.textAlign = "center"; ctx.textBaseline = "middle";
-  ctx.fillText(text, x, y);
+  ctx.fillText(text, x, y, maxW);
 }
 
 function roundRect(ctx, x, y, w, h, r) {
