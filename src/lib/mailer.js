@@ -26,20 +26,21 @@ export async function signRpc(method, params, accessKeySecret) {
 }
 
 /**
- * 发一封信。永远不抛异常，返回分类后的结果：
+ * 在领取外部发送资格之前，完成准备和异步签名。返回的函数执行时立即开始 fetch。
+ * 服务商响应分类：
  *  - sent       服务商已受理
  *  - throttled  被限流，确定没发出，可稍后重试
  *  - quota      当日额度用完，确定没发出，第二天再试
  *  - failed     参数/地址等永久错误，不重试
  *  - uncertain  超时、网络中断、5xx：不知道服务商是否已受理
  */
-export async function sendMail(env, { to, subject, html, text, tag }) {
+export async function prepareMail(env, { to, subject, html, text, tag }) {
   const local = env.APP_ENV === "test" || env.APP_ENV === "development";
-  if (local && env.MAIL_MODE === "mock") return mockSend(env, { to, subject, html, text, tag });
-  if (env.APP_ENV !== "production" || env.MAIL_MODE === "mock") return { outcome: "failed", code: "MailNotConfigured" };
+  if (local && env.MAIL_MODE === "mock") return () => mockSend({ to, subject, html, text, tag });
+  if (env.APP_ENV !== "production" || env.MAIL_MODE === "mock") return null;
 
   if (!env.ALIYUN_ACCESS_KEY_ID || !env.ALIYUN_ACCESS_KEY_SECRET || !env.MAIL_FROM_ADDRESS) {
-    return { outcome: "failed", code: "MailNotConfigured" };
+    return null;
   }
 
   const params = {
@@ -63,6 +64,10 @@ export async function sendMail(env, { to, subject, html, text, tag }) {
   };
   const { signature, canonical } = await signRpc("POST", params, env.ALIYUN_ACCESS_KEY_SECRET);
   const body = `${canonical}&Signature=${percentEncode(signature)}`;
+  return () => submitSignedRequest(body);
+}
+
+async function submitSignedRequest(body) {
 
   let res;
   try {
@@ -99,7 +104,7 @@ export function classify(status, data) {
 
 // ---------- mock ----------
 // 测试可以通过 globalThis.__mailMock = (msg) => result 控制每次发送的结果，并检查发出的内容。
-function mockSend(env, msg) {
+function mockSend(msg) {
   globalThis.__mailOutbox ??= [];
   globalThis.__mailOutbox.push(msg);
   const hook = globalThis.__mailMock;

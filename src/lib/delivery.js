@@ -1,8 +1,8 @@
 import { bjDay, nextBjDayStart, nowMs } from "./util.js";
-import { sendMail } from "./mailer.js";
+import { prepareMail } from "./mailer.js";
 
 export const LEASE_MS = 120_000;
-const MAX_DAILY = 1_000_000;
+const MAX_DAILY = Number.MAX_SAFE_INTEGER;
 function integer(value, fallback, max) {
   if (value === undefined || value === "") return fallback;
   const n = Number(value);
@@ -28,7 +28,16 @@ export async function reserveAttempt(env, db, now, kind, { id = crypto.randomUUI
      SELECT ?,?,?,?,'reserved',?,?,? WHERE ? > COALESCE((
        SELECT CASE WHEN blocked THEN ? ELSE sent+uncertain+reserved END FROM mail_quota WHERE day=?),0)
      RETURNING id`,
-    id, day, kind, jobId, now, now + LEASE_MS, now, ceiling, dailyLimit, day,
+    id,
+    day,
+    kind,
+    jobId,
+    now,
+    now + LEASE_MS,
+    now,
+    ceiling,
+    dailyLimit,
+    day,
   );
   return row?.id ?? null;
 }
@@ -36,14 +45,35 @@ export async function reserveAttempt(env, db, now, kind, { id = crypto.randomUUI
 export async function finishAttempt(db, id, now, result, attemptNumber = 1) {
   const kind = result.outcome === "quota" ? "provider_quota" : result.outcome;
   const state = { sent: "accepted", uncertain: "uncertain" }[kind] || "released";
-  const retry = kind === "provider_quota" ? nextBjDayStart(now)
-    : kind === "throttled" ? now + Math.min(60, 2 ** Math.min(6,attemptNumber)) * 60_000
-    : kind === "uncertain" ? now + 600_000 : null;
-  const previousState = ["reserved_expired","ineligible"].includes(kind) ? "reserved" : "dispatching";
-  await db.run(
-    "UPDATE mail_attempts SET state=?, result=?, error_code=?, updated_at=?, retry_at=? WHERE id=? AND state=?",
-    state, kind, result.code || null, now, retry, id, previousState,
+  const retry =
+    kind === "provider_quota"
+      ? nextBjDayStart(now)
+      : kind === "throttled"
+        ? now + Math.min(60, 2 ** Math.min(6, attemptNumber)) * 60_000
+        : kind === "uncertain"
+          ? now + 600_000
+          : null;
+  const previousState = ["reserved_expired", "ineligible"].includes(kind) ? "reserved" : "dispatching";
+  const ref = typeof result.ref === "string" && /^[a-zA-Z0-9_.-]{1,128}$/.test(result.ref) ? result.ref : null;
+  const updated = await db.run(
+    "UPDATE mail_attempts SET state=?, result=?, error_code=?, updated_at=?, retry_at=?, provider_ref=? WHERE id=? AND state=?",
+    state,
+    kind,
+    result.code || null,
+    now,
+    retry,
+    ref,
+    id,
+    previousState,
   );
+  if (updated.meta.changes === 0 && ref && state === "accepted") {
+    // Late evidence is audit-only: never let the old worker settle a newer claim.
+    await db.run(
+      "UPDATE mail_attempts SET provider_ref=?,late_outcome='accepted' WHERE id=? AND state='uncertain' AND provider_ref IS NULL",
+      ref,
+      id,
+    );
+  }
 }
 
 // Only a proven pre-handoff expiry releases a slot. Provider acceptance is impossible
@@ -54,25 +84,39 @@ export async function recoverAttempts(db, now) {
      error_code=CASE state WHEN 'reserved' THEN 'ExpiredBeforeDispatch' ELSE 'DispatchOutcomeUnknown' END,
      state=CASE state WHEN 'reserved' THEN 'released' ELSE 'uncertain' END, updated_at=?,retry_at=?
      WHERE id IN (SELECT id FROM mail_attempts WHERE state IN ('reserved','dispatching')
-        AND expires_at<=? ORDER BY expires_at LIMIT 40)`, now, now + 600_000, now,
+        AND expires_at<=? ORDER BY expires_at LIMIT 40)`,
+    now,
+    now + 600_000,
+    now,
   );
 }
 
 export async function sendWithQuota(env, db, now, message, guard, claim) {
-  const local = env.APP_ENV === "development" || env.APP_ENV === "test";
-  if (local ? env.MAIL_MODE !== "mock" : env.APP_ENV !== "production" || env.MAIL_MODE === "mock") {
-    return { outcome: "failed", code: "MailNotConfigured" };
-  }
   if (env.STOP_NOTIFICATIONS === "1" && message.tag !== "verify") return { outcome: "skipped", code: "Paused" };
+  const dispatch = await prepareMail(env, message);
+  if (!dispatch) return { outcome: "failed", code: "MailNotConfigured" };
+  // Avoid sending a 12-second provider request through the Beijing quota rollover.
+  now = nowMs(env);
+  if (bjDay(now) !== bjDay(now + 15_000)) return { outcome: "quota", code: "DayRollover" };
   const id = await reserveAttempt(env, db, now, message.tag, claim);
   if (!id) return { outcome: "quota", code: "LocalQuota" };
   const dispatchTime = nowMs(env);
+  if (bjDay(now) !== bjDay(dispatchTime + 15_000)) {
+    await finishAttempt(db, id, dispatchTime, { outcome: "reserved_expired", code: "DayRollover" });
+    return { outcome: "quota", code: "DayRollover" };
+  }
   const authorized = await db.first(
     `UPDATE mail_attempts SET state='dispatching',updated_at=?,expires_at=?
      WHERE id=? AND state='reserved' AND expires_at>? AND day=?
      ${claim ? "AND EXISTS(SELECT 1 FROM mail_jobs WHERE id=job_id AND claim_token=mail_attempts.id AND status='leased' AND locked_until>?)" : ""}
      ${guard ? `AND EXISTS(${guard.sql})` : ""} RETURNING id`,
-    dispatchTime, dispatchTime + LEASE_MS, id, dispatchTime, bjDay(dispatchTime), ...(claim ? [dispatchTime] : []), ...(guard?.binds || []),
+    dispatchTime,
+    dispatchTime + LEASE_MS,
+    id,
+    dispatchTime,
+    bjDay(dispatchTime),
+    ...(claim ? [dispatchTime] : []),
+    ...(typeof guard?.binds === "function" ? guard.binds(dispatchTime) : guard?.binds || []),
   );
   if (!authorized) {
     await finishAttempt(db, id, dispatchTime, { outcome: "ineligible", code: "GuardChanged" });
@@ -80,7 +124,8 @@ export async function sendWithQuota(env, db, now, message, guard, claim) {
   }
   let result;
   try {
-    result = await sendMail(env, message);
+    result =
+      nowMs(env) < dispatchTime + LEASE_MS ? await dispatch() : { outcome: "uncertain", code: "HandoffWindowExpired" };
   } catch {
     result = { outcome: "uncertain", code: "TransportInterrupted" };
   }

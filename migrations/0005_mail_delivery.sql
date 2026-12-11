@@ -25,6 +25,8 @@ UPDATE trees SET last_digest_at=MAX(COALESCE(last_digest_at,0),(
 
 CREATE UNIQUE INDEX idx_active_digest ON mail_jobs(tree_id)
  WHERE kind='digest' AND status IN ('pending','leased','sending');
+CREATE INDEX idx_jobs_due_kind ON mail_jobs(kind,not_before,id) WHERE status='pending';
+CREATE INDEX idx_jobs_due_all ON mail_jobs(not_before,id) WHERE status='pending';
 CREATE INDEX idx_jobs_expiry ON mail_jobs(locked_until) WHERE status='leased';
 
 -- The message and its outbox marker share one SQLite transaction. Cron can reconstruct
@@ -72,7 +74,7 @@ CREATE TABLE mail_attempts(
  id TEXT PRIMARY KEY, day TEXT NOT NULL, kind TEXT NOT NULL, job_id INTEGER,
  state TEXT NOT NULL CHECK(state IN ('reserved','dispatching','accepted','uncertain','released')),
  started_at INTEGER NOT NULL, expires_at INTEGER NOT NULL, updated_at INTEGER NOT NULL,
- result TEXT, error_code TEXT, retry_at INTEGER
+ result TEXT, error_code TEXT, retry_at INTEGER, provider_ref TEXT, late_outcome TEXT
 );
 CREATE INDEX idx_attempt_expiry ON mail_attempts(expires_at) WHERE state IN ('reserved','dispatching');
 CREATE INDEX idx_attempt_day ON mail_attempts(day,state);
@@ -93,25 +95,31 @@ CREATE TRIGGER attempt_finished AFTER UPDATE OF state ON mail_attempts
  -- Quota, cursor and task settlement commit atomically. A superseded claim cannot
  -- move a cursor or update a new task. A late provider reply cannot reopen an attempt.
  UPDATE trees SET digest_cursor=MAX(digest_cursor,(
- SELECT range_end FROM mail_jobs WHERE id=NEW.job_id)), last_digest_at=CASE
- WHEN NEW.state IN ('accepted','uncertain') THEN MAX(COALESCE(last_digest_at,0),NEW.updated_at)
- ELSE last_digest_at END
+ SELECT range_end FROM mail_jobs WHERE id=NEW.job_id))
  WHERE EXISTS(SELECT 1 FROM mail_jobs j WHERE j.id=NEW.job_id AND j.claim_token=NEW.id
  AND j.tree_id=trees.id AND j.kind='digest' AND j.status='sending' AND j.range_end IS NOT NULL
  AND j.generation=trees.digest_generation AND j.email_version=trees.email_version)
  AND NEW.result IN ('sent','uncertain','failed');
 
+ -- Even if the recipient changed consent after dispatch, the tree's next
+ -- handoff must observe the last possibly accepted send. Its new cursor stays intact.
+ UPDATE trees SET last_digest_at=MAX(COALESCE(last_digest_at,0),NEW.updated_at)
+ WHERE NEW.state IN ('accepted','uncertain') AND EXISTS(
+ SELECT 1 FROM mail_jobs j WHERE j.id=NEW.job_id AND j.claim_token=NEW.id
+ AND j.tree_id=trees.id AND j.kind='digest' AND j.status='sending');
+
  UPDATE mail_jobs SET status=CASE
  WHEN NEW.result='sent' THEN 'sent'
  WHEN NEW.result='uncertain' AND kind='christmas' AND uncertain_count=0 THEN 'pending'
  WHEN NEW.result='uncertain' THEN 'uncertain'
- WHEN NEW.result='failed' OR (NEW.result='throttled' AND attempts>=6) THEN 'failed'
+ WHEN NEW.result='failed' THEN 'failed'
  WHEN NEW.result='ineligible' THEN 'skipped'
  ELSE 'pending' END,
  uncertain_count=uncertain_count+(NEW.state='uncertain'),
  attempts=MAX(0,attempts-CASE WHEN NEW.result IN ('provider_quota','reserved_expired') THEN 1 ELSE 0 END),
  claim_token=NULL,locked_until=NULL,updated_at=NEW.updated_at,last_error=NEW.error_code,
  not_before=COALESCE(NEW.retry_at,not_before),
+ provider_ref=COALESCE(NEW.provider_ref,provider_ref),
  sent_at=CASE WHEN NEW.state='accepted' THEN NEW.updated_at ELSE sent_at END
  WHERE id=NEW.job_id AND claim_token=NEW.id AND status IN ('leased','sending');
 END;
@@ -121,7 +129,7 @@ END;
 CREATE TRIGGER digest_finished AFTER UPDATE OF status ON mail_jobs
  WHEN NEW.kind='digest' AND OLD.status IN ('leased','sending','pending')
  AND NEW.status IN ('sent','uncertain','failed','skipped') BEGIN
- DELETE FROM mail_digest_dirty WHERE tree_id=NEW.tree_id AND EXISTS(
+ DELETE FROM mail_digest_dirty WHERE tree_id=NEW.tree_id AND NEW.status!='failed' AND EXISTS(
  SELECT 1 FROM trees WHERE id=NEW.tree_id AND digest_generation=NEW.generation);
  INSERT INTO mail_digest_dirty(tree_id,due)
  SELECT t.id, MAX((SELECT m.created_at FROM messages m WHERE m.tree_id=t.id AND m.id>t.digest_cursor
