@@ -32,7 +32,7 @@ npm run check
 - 海报在浏览器上生成，默认 1080 × 1920，只编码公开 URL。微信可长按预览保存，剪贴板失败可手动复制。解锁后的 TXT 与分段 PNG 使用主人 API 和本地浏览器生成。
 - 生产环境强制所有页面、API、静态文件先经过代理认证。Workers 自动请求日志关闭，站点日志不保存敏感 URI。主人凭证在 URL 片段中传给客户端，再通过 Bearer 调用主人 API。数据库仅保存凭证哈希。
 - `STOP_NEW_TREES`、`STOP_NEW_MESSAGES`、`STOP_NOTIFICATIONS` 各自独立。已解锁来信继续可读。暂定 `PURGE_AFTER=2027-01-24T16:00:00Z`，自动清理另需显式 `ENABLE_AUTO_PURGE=1`，生产默认关闭。主动删树、解绑、退订、举报和管理员处理都有服务端入口。
-- 生产 `DAILY_MAIL_LIMIT=0`，需要运营者确认实际额度后配置；`MAIL_BATCH=5` 是任务数量上限，实际还受查询预算约束。
+- 生产 `DAILY_MAIL_LIMIT=20000`（本人已确认）；`MAIL_BATCH=5` 是任务数量上限，实际还受查询预算约束。
 
 | 查找内容 | 文档或实现 |
 |---|---|
