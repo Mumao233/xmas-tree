@@ -248,3 +248,6 @@ export function miniBall(style) {
     <circle r="18" fill="url(#mb${style})" stroke="${INK}" stroke-width="2.6"/>
     <ellipse cx="-7" cy="-8" rx="5.5" ry="3.6" fill="#fff" opacity=".55" transform="rotate(-30 -7 -8)"/></svg>`;
 }
+
+// 给邮件插画脚本复用的绘制部件（scripts/mail-art/）。网页本身不使用，导出不改变任何画面。
+export const parts = { tierPath, lights, star, gift, cat, TIERS, INK, BULBS, CX };
