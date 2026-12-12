@@ -1,5 +1,5 @@
 # Include from http {}. Requires open-source nginx >= 1.27.3 and http_realip_module.
-# Replace all WORKER_FQDN placeholders, the resolver, CA bundle and certificate paths.
+# Verify the ECS resolver, CA bundle and site certificate paths before installation.
 log_format tree_safe '$time_iso8601 $request_method $status $body_bytes_sent $request_time';
 map $cookie_xt_sid $tree_cookie {
     default "";
@@ -10,7 +10,7 @@ upstream tree_worker {
     # Alibaba Cloud VPC resolvers; confirm reachability on this ECS.
     resolver 100.100.2.136 100.100.2.138 valid=60s ipv6=off;
     resolver_timeout 5s;
-    server WORKER_FQDN:443 resolve;
+    server origin-tree.senory.cn:443 resolve;
     keepalive 16;
 }
 server {
@@ -38,7 +38,7 @@ server {
         proxy_http_version 1.1;
         proxy_set_header Connection "";
         proxy_pass_request_headers off;
-        proxy_set_header Host WORKER_FQDN;
+        proxy_set_header Host origin-tree.senory.cn;
         proxy_set_header Content-Type $http_content_type;
         proxy_set_header Origin $http_origin;
         proxy_set_header Cookie $tree_cookie;
@@ -51,14 +51,14 @@ server {
         # File has one directive: proxy_set_header X-Tree-Proxy "<secret>";
         include /etc/nginx/tree-private/proxy-header.conf;
         proxy_ssl_server_name on;
-        proxy_ssl_name WORKER_FQDN;
+        proxy_ssl_name origin-tree.senory.cn;
         proxy_ssl_verify on;
         proxy_ssl_verify_depth 5;
         proxy_ssl_trusted_certificate /etc/ssl/certs/ca-certificates.crt;
         proxy_ssl_session_reuse on;
         proxy_connect_timeout 8s;
         proxy_send_timeout 20s;
-        proxy_read_timeout 25s;
+        proxy_read_timeout 30s;
         proxy_next_upstream off;
         proxy_cache off;
         proxy_buffering off;

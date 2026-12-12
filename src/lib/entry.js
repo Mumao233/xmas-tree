@@ -37,7 +37,7 @@ export function ingress(request, env, url) {
 
 export function productionReady(env) {
   return localMode(env) || (env.APP_ENV === "production" && env.SITE_URL === "https://tree.mumao.cc" &&
-    /^[a-z0-9-]+\.[a-z0-9-]+\.workers\.dev$/.test(env.WORKER_UPSTREAM_HOST || "") &&
+    env.WORKER_UPSTREAM_HOST === "origin-tree.senory.cn" &&
     /^[A-Za-z0-9_-]{32,128}$/.test(env.PROXY_SECRET || "") &&
     !!env.IP_SALT && !!env.EMAIL_CODE_SECRET && !!env.UNSUB_SECRET && !!env.ADMIN_TOKEN);
 }

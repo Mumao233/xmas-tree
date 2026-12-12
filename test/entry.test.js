@@ -4,7 +4,7 @@ import { nowMs, unlockAt, Db } from "../src/lib/util.js";
 import { repairLegacyLengths } from "../src/lib/legacy-lengths.js";
 import { env } from "cloudflare:test";
 
-const upstream = "xmas-tree.local-account.workers.dev";
+const upstream = "origin-tree.senory.cn";
 const prod = { APP_ENV: "production", SITE_URL: "https://tree.mumao.cc", WORKER_UPSTREAM_HOST: upstream, PROXY_SECRET: "a".repeat(32) };
 const proxy = { "x-tree-proxy": prod.PROXY_SECRET, "x-tree-client-ip": "2001:db8::1" };
 const proxied = (path, headers = proxy, extra = {}) => call("GET", path, { host: upstream, envOverride: prod, headers, ...extra });

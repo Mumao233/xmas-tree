@@ -1,8 +1,14 @@
 name = "xmas-tree"
 main = "src/index.js"
 compatibility_date = "2026-12-01"
-workers_dev = true
+workers_dev = false
 preview_urls = false
+
+[[routes]]
+pattern = "origin-tree.senory.cn"
+custom_domain = true
+enabled = true
+previews_enabled = false
 
 [build]
 command = "node scripts/check-build-branch.mjs"
@@ -30,8 +36,8 @@ invocation_logs = false
 [vars]
 APP_ENV = "production"
 SITE_URL = "https://tree.mumao.cc"
-# Fill with the assigned <worker>.<account-subdomain>.workers.dev before opening.
-WORKER_UPSTREAM_HOST = ""
+# Production Custom Domain used by the ECS proxy. Public links use SITE_URL.
+WORKER_UPSTREAM_HOST = "origin-tree.senory.cn"
 MAIL_FROM_ADDRESS = "christmas@notify.mumao.cc"
 MAIL_FROM_ALIAS = "圣诞树来信"
 ALIYUN_REGION = "cn-hangzhou"
