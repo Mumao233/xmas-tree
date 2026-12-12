@@ -56,7 +56,7 @@ const authed = (key) => ({ headers: { authorization: `Bearer ${key}` } });
 function homePage() {
   document.title = "平安夜圣诞树 🎄 挂一句话，20:00 拆封";
   const demo = [
-    ["圣诞快乐", 0], ["小雨", 1], ["班长", 3], ["Claude", 2], ["室友", 4], ["阿杰", 5], ["🎁", 0], ["猫猫", 1],
+    ["圣诞快乐", 0], ["小雨", 1], ["小安", 3], ["Claude", 2], ["室友", 4], ["阿杰", 5], ["🎁", 0], ["小林", 1],
   ];
   const slots = computeSlots("demo-tree");
   const orns = demo.map(([n, s], i) => ornamentSVG({ ...slotFor(slots, i), style: s, label: n, cls: "swing" })).join("");
