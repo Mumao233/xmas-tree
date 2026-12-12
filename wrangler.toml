@@ -1,13 +1,23 @@
 name = "xmas-tree"
 main = "src/index.js"
 compatibility_date = "2026-12-01"
+workers_dev = false
+preview_urls = false
+
+[[routes]]
+pattern = "origin-tree.senory.cn"
+custom_domain = true
+enabled = true
+previews_enabled = false
+
+[build]
+command = "node scripts/check-build-branch.mjs"
 
 [assets]
 directory = "./public"
 binding = "ASSETS"
-not_found_handling = "single-page-application"
-# 页面由 Worker 返回：注入统一页脚（含按域名开关的备案信息）；/t/*、/u/* 额外加 noindex / no-store
-run_worker_first = ["/", "/api/*", "/t/*", "/u/*", "/privacy", "/terms", "/report"]
+run_worker_first = true
+not_found_handling = "none"
 
 [[d1_databases]]
 binding = "DB"
@@ -15,41 +25,32 @@ database_name = "xmas-tree"
 database_id = "8be53617-9b9d-4697-8db9-413a24bde07d"
 migrations_dir = "migrations"
 
-# 时间都是 UTC。
-# - 每 10 分钟：发到点的新来信提醒、重试失败任务、跨日补发
-# - 平安夜北京时间 20:00–23:58（UTC 12:00–15:58）每 2 分钟：优先发拆信邮件
 [triggers]
 crons = ["*/10 * * * *", "*/2 12-15 24 12 *"]
 
 [observability]
 enabled = true
+[observability.logs]
+invocation_logs = false
 
 [vars]
-# 北京时间 2026-12-24 20:00 = UTC 12:00。网页解锁和拆信邮件都以它为准，只看服务器时间。
-UNLOCK_AT = "2026-12-24T12:00:00Z"
-SITE_URL = "https://tree.mumao.site"
+APP_ENV = "production"
+SITE_URL = "https://tree.mumao.cc"
+# Production Custom Domain used by the ECS proxy. Public links use SITE_URL.
+WORKER_UPSTREAM_HOST = "origin-tree.senory.cn"
 MAIL_FROM_ADDRESS = "christmas@notify.mumao.cc"
 MAIL_FROM_ALIAS = "圣诞树来信"
 ALIYUN_REGION = "cn-hangzhou"
-# 每天最多发多少封（按北京时间自然日），按你在阿里云控制台看到的额度改
-DAILY_MAIL_LIMIT = "180"
-# 用量超过 DAILY_MAIL_LIMIT - DIGEST_RESERVE 后，新来信提醒暂停，把余量留给验证码和平安夜邮件
+# 本人确认（2026-12-11）：本项目每日发信上限 20000。阿里云账户自身的日上限仍以控制台为准。
+DAILY_MAIL_LIMIT = "20000"
 DIGEST_RESERVE = "60"
-# 单次 Worker 调用最多用多少次 D1 查询（免费版上限 50，留余量）
 D1_QUERY_BUDGET = "40"
-MAIL_BATCH = "15"
-# 活动结束时间（UTC）。到点后停止接受新树和新留言，定时任务删除全部树、留言、邮箱和邮件记录。
-# 当前值 = 北京时间 2027-01-25 00:00。隐私政策里写的保存期限以它为准，改了这里要同步改 public/privacy.html。
+MAIL_BATCH = "5"
+STOP_NEW_TREES = "0"
+STOP_NEW_MESSAGES = "0"
+STOP_NOTIFICATIONS = "0"
 PURGE_AFTER = "2027-01-24T16:00:00Z"
-# 展示备案号的域名（逗号分隔）。确认 tree.mumao.site 在备案记录覆盖范围内之后再取消注释。
-# 未列出的域名（workers.dev、localhost、预览地址）一律不显示备案号。
-# BEIAN_HOSTS = "tree.mumao.site"
-# 收新举报通知的邮箱（你自己的）。不设置就只能通过 /api/admin/reports 查看。
-# REPORT_NOTIFY_EMAIL = "you@example.com"
-
-# Secrets（用 npx wrangler secret put <NAME> 设置，绝不写进这个文件）：
-#   ALIYUN_ACCESS_KEY_ID      RAM 用户的 AccessKey ID（只授权 dm:SingleSendMail）
-#   ALIYUN_ACCESS_KEY_SECRET  对应的 Secret
-#   IP_SALT                   随机长字符串：IP / 会话 / 验证码哈希的盐
-#   UNSUB_SECRET              随机长字符串：邮件里「关闭提醒」链接的签名密钥
-#   ADMIN_TOKEN               （可选）访问 /api/admin/mail 诊断接口的口令
+ENABLE_AUTO_PURGE = "0"
+# 本人已确认（2026-12-11）备案覆盖 tree.mumao.cc。判断依据是 SITE_URL 的域名，不是上游 Host。
+BEIAN_HOSTS = "tree.mumao.cc"
+# REPORT_NOTIFY_EMAIL is optional. Secrets and rollout order are in DEPLOY.md.

@@ -25,6 +25,10 @@ describe("阿里云 RPC 签名 V1", () => {
 
   it("错误分类", () => {
     expect(classify(200, { EnvId: "e1" })).toMatchObject({ outcome: "sent", ref: "e1" });
+    expect(classify(200, null)).toMatchObject({outcome:"uncertain",code:"InvalidAcceptanceResponse"});
+    expect(classify(200, {}).outcome).toBe("uncertain");
+    expect(classify(429, null).outcome).toBe("throttled");
+    expect(classify(408, null).outcome).toBe("uncertain");
     expect(classify(503, {}).outcome).toBe("uncertain");
     expect(classify(400, { Code: "Throttling.User" }).outcome).toBe("throttled");
     expect(classify(400, { Code: "SendMailQuotaExceeded" }).outcome).toBe("quota");

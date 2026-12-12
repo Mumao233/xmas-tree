@@ -91,6 +91,8 @@ describe("新来信提醒", () => {
     const t = await makeTree();
     await verifyEmail(t);
     await post(t, { author: "小林", content: "不能提前看到的正文".repeat(10), clock: BEFORE + MIN });
+    expect(outbox("digest")).toHaveLength(0);
+    await cron(BEFORE + 31 * MIN);
     const mails = outbox("digest");
     expect(mails).toHaveLength(1);
     expect(mails[0].subject).toBe("🎄 有人刚刚为你的圣诞树挂上了一份祝福");
@@ -104,21 +106,26 @@ describe("新来信提醒", () => {
   it("30 分钟内的多条留言合并成一封，每条只提醒一次（同名也不去重）", async () => {
     const t = await makeTree();
     await verifyEmail(t);
-    await post(t, { author: "小林", clock: BEFORE + MIN });          // 立刻发第 1 封
-    await post(t, { author: "小林", clock: BEFORE + 5 * MIN });      // 同名，进下一封
+    await post(t, { author: "小林", clock: BEFORE + MIN });
+    await post(t, { author: "小林", clock: BEFORE + 5 * MIN });
     await post(t, { author: "小陈", clock: BEFORE + 10 * MIN });
+    await cron(BEFORE + 30 * MIN);
+    expect(outbox("digest")).toHaveLength(0);
+    await cron(BEFORE + 31 * MIN);
+    const [first] = outbox("digest");
+    expect(first.subject).toContain("又有 3 份祝福");
+    expect((first.text.match(/来信人：小林/g) || []).length).toBe(2);
+    expect(first.text).toContain("来信人：小陈");
+    expect(first.text).toContain("已经收到了 3 封来信");
+    await post(t, { author: "小吴", clock: BEFORE + 32 * MIN });
+    await cron(BEFORE + 61 * MIN);
     expect(outbox("digest")).toHaveLength(1);
-    await cron(BEFORE + 20 * MIN);                                     // 还没到 30 分钟
-    expect(outbox("digest")).toHaveLength(1);
-    await cron(BEFORE + 32 * MIN);
-    const mails = outbox("digest");
-    expect(mails).toHaveLength(2);
-    expect(mails[1].subject).toContain("又有 2 份祝福");
-    expect((mails[1].text.match(/来信人：小林/g) || []).length).toBe(1);
-    expect(mails[1].text).toContain("来信人：小陈");
-    expect(mails[1].text).toContain("一共收到了 3 封来信".replace("一共收到了", "已经收到了"));
-    await cron(BEFORE + 70 * MIN);
-    expect(outbox("digest")).toHaveLength(2); // 没有新留言就不发
+    await cron(BEFORE + 62 * MIN);
+    expect(outbox("digest")).toHaveLength(2);
+    expect(outbox("digest")[1].text).toContain("小吴");
+    expect(outbox("digest")[1].text).not.toContain("小林");
+    await cron(BEFORE + 100 * MIN);
+    expect(outbox("digest")).toHaveLength(2);
   });
 
   it("关闭实时提醒后不再发；平安夜邮件不受影响", async () => {
@@ -137,9 +144,10 @@ describe("新来信提醒", () => {
     const t = await makeTree();
     await verifyEmail(t);
     await post(t);
+    await cron(BEFORE + 30 * MIN);
     const url = new URL(/https:\/\/tree\.test\/u\/\S+/.exec(outbox("digest")[0].text)[0]);
     const sig = url.searchParams.get("s");
-    expect((await call("POST", "/api/unsubscribe", { body: { tree: t.id, sig: sig.slice(0, -1) + "A" } })).status).toBe(403);
+    expect((await call("POST", "/api/unsubscribe", { body: { tree: t.id, sig: sig.slice(0,-1) + (sig.endsWith("A") ? "B" : "A") } })).status).toBe(403);
     expect((await call("POST", "/api/unsubscribe", { body: { tree: t.id, sig } })).status).toBe(200);
     expect((await q("SELECT notify_realtime FROM trees WHERE id = ?", t.id))[0].notify_realtime).toBe(0);
   });
@@ -151,12 +159,13 @@ describe("新来信提醒", () => {
     const r = await post(t, { content: "要保存下来" });
     expect(r.status).toBe(200);
     expect((await q("SELECT content FROM messages WHERE id = ?", r.data.id))[0].content).toBe("要保存下来");
+    await cron(BEFORE + 30 * MIN);
     const [job] = await q("SELECT status, last_error FROM mail_jobs WHERE kind = 'digest'");
     expect(job).toEqual({ status: "pending", last_error: "Throttling.User" });
 
     globalThis.__mailMock = undefined;
     globalThis.__mailOutbox = [];
-    await cron(BEFORE + 10 * MIN);
+    await cron(BEFORE + 40 * MIN);
     expect(outbox("digest")).toHaveLength(1);
     expect(outbox("digest")[0].text).toContain("来信人：小林");
   });
@@ -175,6 +184,7 @@ describe("新来信提醒", () => {
     await verifyEmail(t);
     globalThis.__mailMock = () => ({ outcome: "uncertain", code: "Timeout" });
     await post(t, { author: "小林" });
+    await cron(BEFORE + 30 * MIN);
     globalThis.__mailMock = undefined;
     globalThis.__mailOutbox = [];
     await cron(BEFORE + 40 * MIN);
@@ -229,17 +239,17 @@ describe("额度、跨日补发和查询预算", () => {
   it("单次调用的 D1 查询数不超过预算（免费版上限 50）", async () => {
     for (let i = 0; i < 25; i++) {
       const t = await makeTree(`树${i}`);
-      await env.DB.prepare("UPDATE trees SET email = ?, email_verified_at = 1, notify = 1 WHERE id = ?").bind(`c${i}@example.com`, t.id).run();
+      await env.DB.prepare("UPDATE trees SET email = ?, email_verified_at = 1, notify = 1, notify_realtime = 0 WHERE id = ?").bind(`c${i}@example.com`, t.id).run();
       await post(t, { content: `第${i}封` });
     }
     globalThis.__mailOutbox = [];
     const db = new Db(env.DB);
     const { runScheduled } = await import("../src/index.js");
     const stats = await runScheduled({ ...at(UNLOCK + MIN), DB: env.DB }, UNLOCK + MIN);
-    expect(stats.claimed).toBeLessThanOrEqual(15);
-    expect(stats.queries + 1).toBeLessThanOrEqual(40); // +1：enqueueChristmas
+    expect(stats.claimed).toBeLessThanOrEqual(5);
+    expect(stats.queries + 2).toBeLessThanOrEqual(40); // 2 statements for bounded discovery
     let total = stats.sent;
-    for (let k = 1; k < 5 && total < 25; k++) total += (await cron(UNLOCK + (k + 1) * 2 * MIN)).sent;
+    for (let k = 1; k < 15 && total < 25; k++) total += (await cron(UNLOCK + (k + 1) * 2 * MIN)).sent;
     expect(total).toBe(25);
     expect(outbox("christmas")).toHaveLength(25);
     expect(db.count).toBe(0);

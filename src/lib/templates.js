@@ -7,7 +7,7 @@ const MUTED = "#8a6d55";
 const RED = "#b8322a";
 const LINE = "#eadfcb";
 // 阿里云文档说明 HtmlBody 经 URL 传参时约 80KB 上限；留余量，正文超过这个大小就截断并引导回网页
-export const MAX_HTML_BYTES = 60_000;
+export const MAX_HTML_BYTES = 60_000; // encoded HTML + text, leaving room for RPC fields
 
 function layout({ preheader, body, footer }) {
   return `<!DOCTYPE html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>圣诞树来信</title></head>
@@ -51,7 +51,7 @@ export function verifyMail({ code }) {
 export function createdMail({ treeName, shareUrl, ownerUrl, christmas, realtime }) {
   const subject = "🎄 你的圣诞树种好了";
   const prefs = [
-    christmas ? "平安夜 20:00，所有来信会完整地寄到这个邮箱。" : null,
+    christmas ? "平安夜 20:00 后会寄出拆信邮件；较长的来信可以通过邮件中的私人入口分批阅读。" : null,
     realtime ? "有人挂球时会提醒你（30 分钟内的来信合并成一封），只说是谁、写了多少字，不透露内容。" : null,
   ].filter(Boolean);
   const html = layout({
@@ -113,8 +113,8 @@ export function digestMail({ treeName, letters, totalCount, totalChars, treeUrl,
 }
 
 // ---------- 平安夜拆信（含正文） ----------
-export function christmasMail({ treeName, messages, treeUrl }) {
-  const n = messages.length;
+export function christmasMail({ treeName, messages, totalCount = messages.length, treeUrl }) {
+  const n = totalCount;
   const subject = n ? `🎄 平安夜快乐，${n} 封来信都拆开了` : "🎄 平安夜快乐";
   const head = n
     ? `<p style="margin:0 0 6px;font-size:19px;font-weight:700;">${esc(treeName)}，平安夜快乐</p>
@@ -123,28 +123,22 @@ export function christmasMail({ treeName, messages, treeUrl }) {
        <p style="margin:0 0 20px;color:${MUTED};">今年树上还没有人挂球。也许明年，会有人早一点来。</p>`;
   const tail = button(treeUrl, "回到我的圣诞树");
 
-  let included = 0;
-  let cards = "";
-  const base = layout({ preheader: "", body: head + tail, footer: BASE_FOOTER }).length * 3;
-  for (const m of messages) {
-    const card = `<div style="margin:0 0 14px;padding:16px 18px;border:1px solid ${LINE};border-radius:14px;background:#fff;">
-        <div style="font-weight:700;color:${RED};margin-bottom:6px;">${esc(m.author)}<span style="font-weight:400;color:${MUTED};font-size:12px;">　${esc(formatBj(m.created_at, { year: false }))}</span></div>
-        <div style="white-space:pre-wrap;word-break:break-word;">${esc(m.content)}</div></div>`;
-    // 中文在 UTF-8 里约 3 字节，用 length*3 粗估，宁可保守
-    if (base + (cards.length + card.length) * 3 > MAX_HTML_BYTES) break;
-    cards += card;
-    included++;
-  }
-  const more = n > included
-    ? `<p style="margin:4px 0 0;color:${MUTED};">还有 ${n - included} 封放不进一封邮件里，请回到网页上读。</p>`
-    : "";
-  const html = layout({ preheader: n ? `${n} 封来信，都在这里了` : "平安夜快乐", body: head + cards + more + tail, footer: BASE_FOOTER });
-
-  const textParts = [n ? `${treeName}，平安夜快乐。20:00 到了，这些天挂在树上的话，现在都可以读了。` : `${treeName}，平安夜快乐。`, ""];
-  for (const m of messages.slice(0, included)) textParts.push(`【${m.author}】${formatBj(m.created_at, { year: false })}`, m.content, "");
-  if (n > included) textParts.push(`还有 ${n - included} 封请回到网页上读。`);
-  textParts.push(`回到我的圣诞树：${treeUrl}`);
-  return { subject, html, text: textParts.join("\n"), tag: "christmas", included };
+  const cards = messages.map(m => `<div style="margin:0 0 14px;padding:16px 18px;border:1px solid ${LINE};border-radius:14px;background:#fff;">
+    <div style="font-weight:700;color:${RED};margin-bottom:6px;">${esc(m.author)}　${esc(formatBj(m.created_at,{year:false}))}</div>
+    <div style="white-space:pre-wrap;word-break:break-word;">${esc(m.content)}</div></div>`).join("");
+  const render = (include) => {
+    const notice = include ? "" : "<p>来信较长，请打开下方私人链接分页阅读全文。链接七天内有效，也可以使用自己保存的主人链接。</p>";
+    const html = layout({preheader:"平安夜快乐",body:head+(include?cards:"")+notice+tail,footer:BASE_FOOTER});
+    const text = [`${treeName}，平安夜快乐。`, include
+      ? messages.map(m => `【${m.author}】${formatBj(m.created_at)}（北京时间）\n${m.content}`).join("\n\n")
+      : "来信较长，请打开下方私人链接分页阅读全文。链接七天内有效，也可以使用自己保存的主人链接。",
+      `私人来信：${treeUrl}`].join("\n\n");
+    return {subject, html, text, tag:"christmas", included:include?messages.length:0};
+  };
+  if (messages.length !== n) return render(false);
+  const full = render(true);
+  const wireBytes = encodeURIComponent(full.html).length + encodeURIComponent(full.text).length;
+  return wireBytes <= MAX_HTML_BYTES ? full : render(false);
 }
 
 // ---------- 给运营者：有新举报（不含举报正文，去诊断接口看） ----------

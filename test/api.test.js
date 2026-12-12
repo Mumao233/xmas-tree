@@ -42,6 +42,18 @@ describe("建树和挂球", () => {
     expect(await q("SELECT COUNT(*) AS n FROM messages")).toEqual([{ n: 1 }]);
   });
 
+  it("保留正文首尾空格并计入上限，只含空白时拒绝", async () => {
+    const t = await makeTree();
+    const padded = " " + "字".repeat(998) + " ";
+    const good = await post(t, { content: padded });
+    expect(good.status).toBe(200);
+    expect((await q("SELECT content,char_count FROM messages WHERE id=?", good.data.id))[0]).toEqual({content:padded,char_count:1000});
+    const over = await post(t, {content:padded+" "});
+    expect(over.status).toBe(400);
+    expect(over.data.chars).toBe(1001);
+    expect((await post(t, {content:"   \n " })).status).toBe(400);
+  });
+
   it("中英文、数字、标点、空格、Emoji 混合计数", () => {
     expect(countChars("圣诞 Merry 25!")).toBe(12);
     expect(countChars("👨‍👩‍👧‍👦")).toBe(1); // 家庭 ZWJ 序列
@@ -65,7 +77,7 @@ describe("建树和挂球", () => {
       body: { author: "a", content: "  你好👋  ", chars: 999 }, ip: freshIp(),
     });
     const [row] = await q("SELECT content, char_count FROM messages WHERE id = ?", r.data.id);
-    expect(row).toEqual({ content: "你好👋", char_count: 3 });
+    expect(row).toEqual({ content: "  你好👋  ", char_count: 7 });
   });
 
   it("重复提交同一个 requestId 只落一条", async () => {

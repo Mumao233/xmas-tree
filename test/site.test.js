@@ -1,13 +1,13 @@
 import { describe, it, expect } from "vitest";
 import { call, makeTree, post } from "./helpers.js";
 
-const BEIAN = { BEIAN_HOSTS: "tree.mumao.site" };
+const BEIAN = { BEIAN_HOSTS: "tree.mumao.cc" };
 
 describe("页脚与备案", () => {
   it("备案域名：首页、树页、隐私政策、使用须知、举报页都有同一个页脚", async () => {
     const t = await makeTree();
     for (const path of ["/", `/t/${t.id}`, "/privacy", "/terms", "/report"]) {
-      const r = await call("GET", path, { host: "tree.mumao.site", envOverride: BEIAN });
+      const r = await call("GET", path, { host: "tree.mumao.cc", envOverride: BEIAN });
       expect(r.status, path).toBe(200);
       expect(r.text, path).toContain('<footer id="site-footer" class="site-footer"><div class="footer-links">');
       expect(r.text, path).toContain("© 2026 MUMAO · Christmas Tree Project");
@@ -18,7 +18,7 @@ describe("页脚与备案", () => {
   });
 
   it("广东 ICP 号用主体备案号（无 -1），两个链接指向官方查询平台，新窗口打开", async () => {
-    const r = await call("GET", "/", { host: "tree.mumao.site", envOverride: BEIAN });
+    const r = await call("GET", "/", { host: "tree.mumao.cc", envOverride: BEIAN });
     expect(r.text).toContain(">粤ICP备2026191714号</a>");
     expect(r.text).not.toContain("粤ICP备2026191714号-1");
     expect(r.text).toContain('<a href="https://beian.miit.gov.cn/" target="_blank" rel="noopener noreferrer">');
@@ -26,14 +26,14 @@ describe("页脚与备案", () => {
     expect(r.text).toContain("粤公网安备44010602017996号");
   });
 
-  it("仓库里还没有官方公安备案图标时，不输出图片标签（不放伪造图标）", async () => {
-    const r = await call("GET", "/", { host: "tree.mumao.site", envOverride: BEIAN });
-    expect(r.text).not.toContain("gongan-beian.png");
+  it("官方公安备案图标存在时，备案号前显示图标（保持 36×40 原始比例）", async () => {
+    const r = await call("GET", "/", { host: "tree.mumao.cc", envOverride: BEIAN });
+    expect(r.text).toContain('<img src="/img/gongan-beian.png" width="18" height="20" alt="">粤公网安备44010602017996号');
   });
 
   it("未列入 BEIAN_HOSTS 的域名不展示备案号", async () => {
-    for (const host of ["xmas-tree.mumao.workers.dev", "localhost", "tree.mumao.site"]) {
-      const r = await call("GET", "/", { host, envOverride: host === "tree.mumao.site" ? { BEIAN_HOSTS: "" } : BEIAN });
+    for (const host of ["xmas-tree.mumao.workers.dev", "localhost", "tree.mumao.cc"]) {
+      const r = await call("GET", "/", { host, envOverride: host === "tree.mumao.cc" ? { BEIAN_HOSTS: "" } : BEIAN });
       expect(r.text, host).not.toContain("ICP");
       expect(r.text, host).not.toContain("公网安备");
       expect(r.text, host).toContain("© 2026 MUMAO");
