@@ -11,7 +11,7 @@ Phase A 保留原生 JS、SVG、Canvas、样式和邮件模板。视觉开发可
 | /t/:id#k=… | 同一页面的主人入口。片段供客户端读取；主人专属数据由授权 API 加载。保存或提示手动保存后清理片段，后续请求以 Bearer 传递。 |
 | /u/:id?s=… | 退订确认页。打开页面没有副作用，点击确认后 POST。签名绑定树和邮箱版本。 |
 | /mail-view/:id#v=… | 邮件授权的只读分页页。摘要只读元数据，拆信 scope 只在正式时间后读正文，换绑、解绑、过期或权限失效时返回拒绝。 |
-| /privacy、/terms、/report | 隐私、使用须知、联系与投诉。页脚由 Worker 注入。备案图标从 public/img/gongan-beian.png 按实际存在情况加载。 |
+| /privacy、/terms、/report | 隐私、使用须知、联系与投诉。页脚由 Worker 注入。备案图标为 public/img/gongan-beian.png（官方图标，36×40，本人于 2026-12-11 提供），按实际存在情况加载。 |
 
 页面 head 的 `meta[name="site-url"]` 给出公开站点来源。SSR 封面为 `/img/share-cover.png`，源自当前 public/art.js，不含树与用户专属信息。后台页、公开树的共享 HTML 和 JSON 都不得从缓存中复用私人状态。
 

@@ -26,9 +26,9 @@ describe("页脚与备案", () => {
     expect(r.text).toContain("粤公网安备44010602017996号");
   });
 
-  it("仓库里还没有官方公安备案图标时，不输出图片标签（不放伪造图标）", async () => {
+  it("官方公安备案图标存在时，备案号前显示图标（保持 36×40 原始比例）", async () => {
     const r = await call("GET", "/", { host: "tree.mumao.cc", envOverride: BEIAN });
-    expect(r.text).not.toContain("gongan-beian.png");
+    expect(r.text).toContain('<img src="/img/gongan-beian.png" width="18" height="20" alt="">粤公网安备44010602017996号');
   });
 
   it("未列入 BEIAN_HOSTS 的域名不展示备案号", async () => {

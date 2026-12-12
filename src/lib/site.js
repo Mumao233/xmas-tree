@@ -36,7 +36,7 @@ export function footerHtml({ beian, psbIcon }) {
   const beianRow = beian
     ? `<div class="beian">
         <a href="${esc(SITE.icp.url)}" ${ext}>${esc(SITE.icp.text)}</a>
-        <a href="${esc(SITE.psb.url)}" ${ext} class="psb">${psbIcon ? `<img src="${esc(SITE.psb.icon)}" width="16" height="16" alt="">` : ""}${esc(SITE.psb.text)}</a>
+        <a href="${esc(SITE.psb.url)}" ${ext} class="psb">${psbIcon ? `<img src="${esc(SITE.psb.icon)}" width="18" height="20" alt="">` : ""}${esc(SITE.psb.text)}</a>
       </div>`
     : "";
   return `<div class="footer-links">${links}</div>${beianRow}<div class="copyright">${esc(SITE.copyright)}</div>`;

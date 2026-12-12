@@ -282,7 +282,7 @@ button.chip { font-family: var(--font); cursor: pointer; }
 .site-footer .dot { margin: 0 8px; opacity: .6; }
 .site-footer .beian { display: flex; flex-wrap: wrap; justify-content: center; column-gap: 16px; row-gap: 2px; margin-top: 4px; }
 .site-footer .psb { display: inline-flex; align-items: center; gap: 5px; }
-.site-footer .psb img { width: 16px; height: 16px; flex: none; }
+.site-footer .psb img { width: 18px; height: 20px; flex: none; }
 .site-footer .copyright { margin-top: 4px; color: #b9ae9b; font-size: 12px; letter-spacing: .3px; }
 .site-footer:empty { display: none; }
 

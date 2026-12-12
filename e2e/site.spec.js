@@ -133,6 +133,10 @@ test("页脚：备案号、官方查询链接、隐私政策和使用须知可�
     await expect(icp).toHaveAttribute("rel", "noopener noreferrer");
     const psb = footer.getByRole("link", { name: /粤公网安备44010602017996号/ });
     await expect(psb).toHaveAttribute("href", "https://beian.mps.gov.cn/#/query/webSearch?code=44010602017996");
+    // 官方图标真实加载成功（不是破图）
+    const icon = psb.locator("img");
+    await expect(icon).toHaveAttribute("src", "/img/gongan-beian.png");
+    expect(await icon.evaluate((img) => img.complete && img.naturalWidth === 36 && img.naturalHeight === 40)).toBe(true);
     // 字号和透明度足够清晰
     const style = await icp.evaluate((el) => ({ size: parseFloat(getComputedStyle(el).fontSize), opacity: getComputedStyle(el.parentElement.parentElement).opacity }));
     expect(style.size).toBeGreaterThanOrEqual(12);
