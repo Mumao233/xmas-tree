@@ -29,15 +29,24 @@ async function showPage() {
       : "树上还没有来信。";
     const fragment = document.createDocumentFragment();
     for (const item of data.letters) {
-      const p = document.createElement("p");
-      const header = document.createElement("strong");
-      header.textContent = `${item.author} · ${item.chars} 字 · ${new Date(item.created_at).toLocaleString("zh-CN", { timeZone: "Asia/Shanghai" })}（北京时间）`;
-      p.append(header);
+      const entry = document.createElement("article");
+      const header = document.createElement("header");
+      const author = document.createElement("strong");
+      author.textContent = item.author;
+      const count = document.createElement("span");
+      count.textContent = `${item.chars} 字`;
+      header.append(author, count);
+      const time = document.createElement("time");
+      const date = new Date(item.created_at);
+      time.dateTime = date.toISOString();
+      time.textContent = `${date.toLocaleString("zh-CN", { timeZone: "Asia/Shanghai" })}（北京时间）`;
+      entry.append(header, time);
       if (data.scope === "christmas") {
-        p.style.whiteSpace = "pre-wrap";
-        p.append(document.createElement("br"), document.createTextNode(item.content));
+        const body = document.createElement("p");
+        body.textContent = item.content;
+        entry.append(body);
       }
-      fragment.append(p);
+      fragment.append(entry);
     }
     letters.replaceChildren(fragment);
     after = data.next;

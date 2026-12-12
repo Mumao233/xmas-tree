@@ -49,8 +49,24 @@ export async function mailView(c, id) {
 export function mailViewPage() {
   return new Response(
     `<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>圣诞树来信</title><link rel="stylesheet" href="/style.css"><main><h1>圣诞树来信</h1>
-<p id="state" role="status">正在读取来信…</p><section id="letters"></section><button hidden id="more">下一页</button></main>
+<title>圣诞树来信</title><link rel="stylesheet" href="/style.css">
+<style>
+  body { padding: 24px 12px 48px; }
+  .mail-view {
+    max-width: 640px; margin: 0 auto; padding: 24px clamp(16px, 5vw, 32px);
+    color: var(--ink); background: var(--paper); overflow-wrap: anywhere; line-height: 1.65;
+  }
+  .mail-view h1 { color: var(--red-dark); }
+  #state { margin: 8px 0 0; text-align: center; }
+  #letters article { padding-top: 14px; margin-top: 14px; border-top: 1px solid #e6d6bb; }
+  #letters header { display: flex; align-items: baseline; gap: 12px; justify-content: space-between; }
+  #letters header span { flex: none; font-size: 14px; }
+  #letters time { display: block; color: #735a46; font-size: 14px; }
+  #letters p { margin: 10px 0 0; white-space: pre-wrap; }
+</style>
+<main class="card mail-view"><h1 class="title">圣诞树来信</h1>
+<p id="state" role="status">正在读取来信…</p><section id="letters"></section>
+<button class="btn gold" hidden id="more">下一页</button></main>
 <script type="module" src="/mail-view.js"></script></html>`,
     {
       headers: {
