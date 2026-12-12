@@ -1,7 +1,29 @@
-import { describe, it, expect } from "vitest";
-import { signRpc, percentEncode, classify } from "../src/lib/mailer.js";
+import { describe, it, expect, vi } from "vitest";
+import { signRpc, percentEncode, classify, prepareMail } from "../src/lib/mailer.js";
 
 describe("阿里云 RPC 签名 V1", () => {
+  it("在 Worker 中构造禁止重定向的真实请求，使用本地响应且不发信", async () => {
+    // 让 workerd 解析实际签名请求的选项。普通的 mock 邮件路径不会构造 Request。
+    let request;
+    const transport = vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      request = new Request(input, init);
+      return Response.json({ EnvId: "test-acceptance" });
+    });
+    try {
+      const dispatch = await prepareMail({
+        APP_ENV: "production", ALIYUN_ACCESS_KEY_ID: "example", ALIYUN_ACCESS_KEY_SECRET: "test",
+        MAIL_FROM_ADDRESS: "sender@example.invalid", MAIL_FROM_ALIAS: "测试", ALIYUN_REGION: "cn-hangzhou",
+      }, { to: "receiver@example.invalid", subject: "测试", html: "<p>测试</p>", text: "测试", tag: "verify" });
+      expect(await dispatch()).toEqual({ outcome: "sent", ref: "test-acceptance" });
+      expect(transport).toHaveBeenCalledTimes(1);
+      expect(request.url).toBe("https://dm.aliyuncs.com/");
+      expect(request.method).toBe("POST");
+      expect(request.redirect).toBe("error");
+    } finally {
+      transport.mockRestore();
+    }
+  });
+
   it("和阿里云文档里的官方示例结果一致", async () => {
     // 阿里云「RPC 风格签名」文档中的示例（DescribeRegions, AccessKeySecret = testsecret）
     const params = {
