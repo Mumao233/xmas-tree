@@ -1,151 +1,395 @@
-# tree.mumao.cc 上线手册
+# tree.mumao.cc 生产上线手册
 
-运营者逐项验收后开放。原 PR #1 已于 2026-12-11 合并，此手册针对 Phase A 后续 PR。先在 Workers 控制台查看**现在真正生效的版本、路由与 Cron**，GitHub 的合并状态无法证明发布成功。若旧版有流量，先冻结这个 Worker 的写入与定时任务，等待在途邮件结束，或切到下述维护 Worker，再迁移。主站 mumao.cc 使用自己的配置。
+公开地址为 **https://tree.mumao.cc**。阿里云 DNS 将访客引到现有 ECS，独立 Nginx 站点通过 HTTPS 访问 **origin-tree.senory.cn**。后者是 Cloudflare Free 权威区域 `senory.cn` 内已绑定到 Worker `xmas-tree` 的 Custom Domain。邮件、二维码、分享链接、canonical 和主人链接继续使用 `SITE_URL=https://tree.mumao.cc`。主站 `mumao.cc` 有自己的站点配置。
 
-## 1. 核对基础设施和额度
+本人报告从 ECS 探测上游 **30/30 次收到预期的 503，平均总耗时约 1.3 秒，P95 约 2.6 秒**。这记录了当次到维护入口的 DNS、TLS 和 HTTP 可达性。上线验收另测鉴权后的 API、静态文件、真实 Nginx 和访客网络。
 
-| 项目 | 核对内容 |
-|---|---|
-| DNS/入口 | 阿里云 DNS → ECS 上独立的 tree.mumao.cc Nginx vhost → 原生 workers.dev → D1 / DirectMail。主站和权威 DNS 沿用现状。 |
-| D1 | 名称 xmas-tree，ID `8be53617-9b9d-4697-8db9-413a24bde07d`。原 schema.sql 已导入，后续只跑 migrations。 |
-| 邮件 | 杭州 HTTPS API，发件地址 christmas@notify.mumao.cc，显示名「圣诞树来信」。检查发信域名验证、SPF/DKIM、退信和投诉，RAM 仅需 dm:SingleSendMail。 |
-| 数量 | 生产 DAILY_MAIL_LIMIT=20000，由本人于 2026-12-11 确认。阿里云账户自身的日发送上限仍以控制台为准，超出时由服务商拒绝并按额度错误跨日补发。DIGEST_RESERVE 限制所有非拆信类型，必须小于实际日额度才有验证码可用。 |
-| 备案 | BEIAN_HOSTS = tree.mumao.cc，本人于 2026-12-11 确认备案覆盖该域名，正式站点页脚展示主体备案号和公安备案号（含官方图标）。交互服务、个人信息境外处理、运营主体和投诉渠道仍按清单核对。详见 [平台与备案依据](docs/platform-limits.md)。 |
+## 1. PR 阶段只做本地验证
 
-## 2. 隔离预览与首次安全状态
-
-1. Workers → 项目 → Settings → Build。仓库绑定 Mumao233/xmas-tree，生产分支 **main**，根目录 `/`。关闭所有非生产分支 / PR Preview 触发器。正式 deploy command 为 `npx --no-install wrangler deploy`。先关闭自动生产部署或暂停触发器，直到安全状态和迁移完成。仅授权 GitHub 仓库不会证明触发器或发布已正确配置。
-2. 运行时 `preview_urls=false`、`run_worker_first=true`。Wrangler 的 build.command 检查 Workers Builds 的分支变量，非 main 的托管构建会退出。控制台 Preview trigger 是独立的设置。要另开预览必须另设 Worker、D1、测试 Secrets 和模拟发信。
-3. 新 Worker 首次可在控制台建立**同名维护 Worker**，只返回固定 503，例如 `export default {fetch(){return new Response("Maintenance",{status:503})}}`。不给它静态资产、Cron 或数据库。已有 Worker 若正运行旧代码，在独立维护窗口切到这个状态并停旧 Cron。确认 workers.dev 上游全名，填入 wrangler.toml 的 WORKER_UPSTREAM_HOST。该环境变量必须与 Nginx 模板三处上游名一致。生产空值会关闭所有路由与定时业务。
-4. 避免通过普通 secret put 在旧应用上逐个激活不完整配置。它会产生并部署版本。只有已核对维护 Worker 时才执行下一节；若使用 versions secret put，需明确版本并单独批准切换。阿里云 DNS 继续负责 tree.mumao.cc，不在 Cloudflare 添加这个域的 Custom Domain。
-
-[Workers Secrets](https://developers.cloudflare.com/workers/configuration/secrets/) · [Workers Builds](https://developers.cloudflare.com/workers/ci-cd/builds/configuration/) · [静态路由](https://developers.cloudflare.com/workers/static-assets/routing/worker-script/)
-
-## 3. Windows PowerShell
-
-在指定仓库的项目根目录执行。首次发布前核对当前 Git HEAD、后续 PR 的检查与已提交的 wrangler.toml 设置。准备阶段不运行以下标为生产的命令。
+在待审 PR 的仓库根目录使用 PowerShell 7 和 Node.js 24。`npm run check` 和最后一条命令均为 dry-run。后续 Windows 命令在同一 PowerShell 会话中逐段执行。每段用一个脚本块运行；遇到异常时先解决报错，再进入下一段。在新会话中先重新定义下面的命令检查函数。
 
 ```powershell
-# 本地，Node 24。每一条成功后再继续。
-npm ci
-npm test
-npx --no-install playwright install chromium webkit
-npm run test:e2e
-node scripts/test-migrations.mjs
-npm run check
-npx --no-install wrangler deploy --dry-run
-```
-
-生产 Secrets 各自独立。用密码管理器生成随机值，PROXY_SECRET 使用 32–128 位 Base64URL 或 64 位十六进制，ECS 上保存同一份值。其他随机秘密至少 32 字节。交互提示内粘贴，避免在命令行、配置仓库或聊天中填写值。IP_SALT 用于访问数据假名化；EMAIL_CODE_SECRET 用于低熵验证码 HMAC；UNSUB_SECRET 分用途签署退订与限时只读凭证。更换后会使既有对应凭证失效。ADMIN_TOKEN 只用于管理端 Bearer 认证。
-
-```powershell
-# 生产；只在维护状态下，由运营者手动执行
-npx --no-install wrangler secret put ALIYUN_ACCESS_KEY_ID
-npx --no-install wrangler secret put ALIYUN_ACCESS_KEY_SECRET
-npx --no-install wrangler secret put IP_SALT
-npx --no-install wrangler secret put EMAIL_CODE_SECRET
-npx --no-install wrangler secret put UNSUB_SECRET
-npx --no-install wrangler secret put ADMIN_TOKEN
-npx --no-install wrangler secret put PROXY_SECRET
-npx --no-install wrangler secret list
+$ErrorActionPreference = 'Stop'
+function Invoke-TreeChecked {
+    $tool = [string]$args[0]
+    $arguments = @($args | Select-Object -Skip 1)
+    & $tool @arguments
+    if ($LASTEXITCODE -ne 0) { throw "$tool 执行失败，退出码为 $LASTEXITCODE。" }
+}
 ```
 
 ```powershell
-# 生产；备份目录事先限制为运营者可读，确保磁盘加密，记录恢复点
-npm run db:backup -- D:\private-backups\xmas-tree
-Get-ChildItem D:\private-backups\xmas-tree -Filter *.sql | Sort-Object LastWriteTime -Descending | Select-Object -First 1 | Get-FileHash -Algorithm SHA256
-npx --no-install wrangler d1 time-travel info xmas-tree
-npx --no-install wrangler d1 migrations list xmas-tree --remote
-npm run db:migrate:remote
-npx --no-install wrangler d1 migrations list xmas-tree --remote
-npx --no-install wrangler d1 execute xmas-tree --remote --command "SELECT count(*) AS pending_legacy_counts FROM legacy_lengths"
+. {
+    Invoke-TreeChecked git status --short --branch
+    Invoke-TreeChecked git log -1 --format="%H %s"
+    Invoke-TreeChecked node --version
+    Invoke-TreeChecked npm --version
+    Invoke-TreeChecked npm ci
+    Invoke-TreeChecked npm test
+    Invoke-TreeChecked npx --no-install playwright install chromium webkit
+    Invoke-TreeChecked npm run test:e2e
+    Invoke-TreeChecked node scripts/test-migrations.mjs
+    Invoke-TreeChecked npm run check
+    Invoke-TreeChecked npx --no-install wrangler deploy --dry-run
+}
 ```
 
-**迁移与回退。** 0001 为已有基线记账，0002–0003 引入验证、来信计数、队列、举报。0004 废弃老算法的短期验证码，已验证邮箱继续有效。0005 将旧的发送中任务保守计为可能受理，回填摘要待办。0006 为举报删除关联建立索引。0007 给主人轮询建立修订号，原库留言的精确字素数在已索引的清单中等待后台逐批回填，每轮至多 12 条。0008 为过期验证码及限流计数建立维护索引。后台维护完成的判据为 legacy_lengths=0；在此之前避免对外开放和宣称旧数据计数已校正。
+核对 `wrangler.toml` 中的 `xmas-tree`、`SITE_URL`、`WORKER_UPSTREAM_HOST=origin-tree.senory.cn`、已关联的 Custom Domain、`workers_dev=false`、`preview_urls=false` 和静态资源 `run_worker_first=true`。公开域名只在阿里云 DNS 和 ECS 上配置。仓库的构建脚本会拒绝非 `main` 的 Workers Builds。运营者还须在控制台检查生产触发器只匹配 `main`，关闭非生产分支构建，并在 Domains & Routes 中核对生效的公开路由和预览 URL。
 
-Wrangler 以 d1_migrations 记账；完整重跑由工具跳过已记账文件。不要手工再次运行含 ALTER TABLE 的原始 SQL。单次迁移失败会回滚该文件；此前成功文件已生效。记录报错、账本与备份，保持维护状态，在本地恢复副本重演后再修复。代码回退优先切到**存在同一代理门禁的验证版本**或 503 维护 Worker。旧发送程序不识别新租约，回退旧程序时不能同时开放业务或 Cron。Time Travel 恢复或导入备份是覆盖性的数据操作，应核对时间点、另存当前备份、批准之后才执行。恢复会重新引入之后删除的内容并回退邮件流水，必须在关闭发信时核查删除请求、额度和外发历史。备份有自己的访问和删除周期。
+## 2. 获准上线后核对现有资源
 
-## 4. ECS 连通性与 Nginx
+以下各节供运营者在批准的上线窗口执行。在 Cloudflare 控制台和已登录的 Wrangler 中核对**原有**账号、D1 和 Worker。变更前记录当前部署 ID、生产 Secrets 名称、D1 账本及 Cron/Builds 设置。下面的盘点命令只查询元数据和执行 `SELECT`。最近一次控制台核验的结果见 [Phase A 状态](docs/phase-a-status.md)。
 
-先从**这台 ECS**测上游 DNS、TLS 和 HTTP。WORKER_FQDN 改成控制台显示的全名；不要猜账号子域名。无认证在正式程序下预期 403，尚未配置齐时预期 503；在维护 Worker 阶段预期 503。
+```powershell
+. {
+    try { Invoke-TreeChecked npx --no-install wrangler whoami --json } catch {
+        Write-Warning '身份核查未通过。请核对认证服务连通性、账号及现有令牌状态。'
+        throw
+    }
+    Invoke-TreeChecked npx --no-install wrangler deployments list --name xmas-tree
+    Invoke-TreeChecked npx --no-install wrangler versions list --name xmas-tree
+    Invoke-TreeChecked npx --no-install wrangler d1 info xmas-tree
+    # 这两个辅助函数只通过 SELECT 读取 D1。账本缺失时，所有迁移均显示为待处理。
+    function Get-TreeRows([string]$Sql) {
+        $raw = Invoke-TreeChecked npx --no-install wrangler d1 execute xmas-tree --remote --json --command $Sql
+        $result = @(($raw -join [Environment]::NewLine) | ConvertFrom-Json -ErrorAction Stop)
+        if ($result.Count -ne 1 -or $result[0].success -ne $true -or $null -eq $result[0].results) {
+            throw 'D1 查询未返回可核实的结果。'
+        }
+        $result[0].results
+    }
+    function Get-TreeMigrationPlan {
+        $localFiles = @(Get-ChildItem -LiteralPath migrations -File -Filter '*.sql' | Sort-Object Name | ForEach-Object Name)
+        if ($localFiles.Count -eq 0) { throw '本地 migrations 目录缺少 SQL 文件。' }
+        $table = @(Get-TreeRows "SELECT name FROM sqlite_master WHERE type='table' AND name='d1_migrations'")
+        $applied = @()
+        if ($table.Count -gt 0) { $applied = @(Get-TreeRows 'SELECT name FROM d1_migrations ORDER BY id' | ForEach-Object name) }
+        for ($i = 0; $i -lt $applied.Count; $i++) {
+            if ($i -ge $localFiles.Count -or $applied[$i] -cne $localFiles[$i]) { throw '迁移账本与本地文件次序不一致，请核查后继续。' }
+        }
+        [pscustomobject]@{
+            LedgerPresent = ($table.Count -gt 0)
+            Applied = $applied
+            Pending = @($localFiles | Where-Object { $_ -cnotin $applied })
+        }
+    }
+    Get-TreeMigrationPlan | Format-List
+    Invoke-TreeChecked npx --no-install wrangler secret list --name xmas-tree --format json
+}
+```
+
+若上段身份核查因 OAuth 过期而失败，在可访问 Cloudflare 认证服务的机器上执行 `Invoke-TreeChecked npx --no-install wrangler login`；随后从本节开头重跑盘点。权限不足或选错账号时，先修正相应配置。
+
+- 在 Workers → `xmas-tree` → Settings 检查 `origin-tree.senory.cn` 的域名绑定、TLS、有效版本及占比、Cron、现有变量、Secrets **名称**和 Builds 触发器。部署列表可能包含旧版本；以当前生效的 deployment 为准。将部署 ID、各版本 ID、对应提交和可回退的维护版本 ID 记入受控发布记录。若 CLI 找不到该 Worker，应核对账号和权限，再继续操作。
+- D1 应为 `xmas-tree`，ID `8be53617-9b9d-4697-8db9-413a24bde07d`，原 `schema.sql` 已导入。保留原库、现有数据、绑定和迁移记录。
+- 正式 `DAILY_MAIL_LIMIT=20000` 已由本人确认，`DIGEST_RESERVE=60` 为拆信保留额度，`MAIL_BATCH=5`。部署前在杭州 DirectMail 核对实际账号日上限、共用额度、免费剩余、费用安排、`notify.mumao.cc` 的域名验证和 `christmas@notify.mumao.cc` 的触发邮件状态。免费量和应用上限分别计算。账户的实际限流可能早于本站上限。[平台额度与备案](docs/platform-limits.md)
+- 本人于 2026-12-11 确认备案覆盖 `tree.mumao.cc`。`BEIAN_HOSTS=tree.mumao.cc` 已启用，统一页脚按正式 `SITE_URL` 的主机名判断，验收时检查主体备案号「粤ICP备2026191714号」、公安备案号「粤公网安备44010602017996号」、官方图标与两处查询链接。实际接入与交互服务登记、数据跨境、投诉值班和备份保留安排仍由运营者核对。拆信时间固定为北京时间 2026-12-24 20:00。`ENABLE_AUTO_PURGE=0`，2027-01-25 北京时间 00:00 仍是暂定保留日期。
+
+**发布前的维护窗口。** 先暂停自动生产发布。排除在途写入和发信，核对生产 Cron 是否已停止。在现有 Worker 保持已审核的固定 503 维护版本，或采取可证明等效的流量与后台停写措施。单次未认证探测得到 503 无法证明生产 Cron 或已认证访问已停止。若需要切换维护版本，仅操作 `xmas-tree`，保留已建 Custom Domain；核实维护版本不会访问生产库或发信。完成 Secrets 和迁移后再切换正式代码。
+
+## 3. 只补缺少的 Secrets
+
+七项 Secrets 分别为杭州 DirectMail RAM 的 `ALIYUN_ACCESS_KEY_ID` / `ALIYUN_ACCESS_KEY_SECRET`、IP 与会话哈希的 `IP_SALT`、验证码 HMAC 的 `EMAIL_CODE_SECRET`、退订及只读邮件签名的 `UNSUB_SECRET`、后台管理的 `ADMIN_TOKEN` 和 ECS 代理鉴权的 `PROXY_SECRET`。随机秘密各自独立。代理密钥使用密码管理器生成并保存，支持 32–128 个 Base64URL 字符，例如 32 随机字节编码后的字符串。ECS 必须持有同一值。已有但无法从密码管理器找回的代理值，应另行安排两端协调轮换。
+
+```powershell
+. {
+    # 只查询名称。保持此 PowerShell 会话供下一段使用。
+    $required = 'ALIYUN_ACCESS_KEY_ID','ALIYUN_ACCESS_KEY_SECRET','IP_SALT','EMAIL_CODE_SECRET','UNSUB_SECRET','ADMIN_TOKEN','PROXY_SECRET'
+    function Get-TreeSecretNames {
+        $raw = Invoke-TreeChecked npx --no-install wrangler secret list --name xmas-tree --format json
+        $secrets = ConvertFrom-Json -InputObject ($raw -join [Environment]::NewLine) -NoEnumerate -ErrorAction Stop
+        if ($secrets -isnot [array]) { throw 'Secrets 清单格式异常，停止配置。' }
+        foreach ($item in $secrets) {
+            if ($item.name -isnot [string] -or -not $item.name) { throw '发现无法识别的 Secret 名称。' }
+            $item.name
+        }
+    }
+    $existing = @(Get-TreeSecretNames)
+    $missing = @($required | Where-Object { $_ -notin $existing })
+    $missing | ForEach-Object { "缺少 $_" }
+}
+```
+
+确认缺项后，在上一步确认的维护窗口内运行下段。普通 `secret put` 会创建并部署 Worker 版本，每次输入成功后都应保持站点维护和 Cron 停止。通过安全交互提示输入真实值。
+
+```powershell
+. {
+    if (-not $required -or $null -eq $missing) { throw '请先完成上一步 Secrets 盘点。' }
+    $current = @(Get-TreeSecretNames)
+    foreach ($secretName in $missing) {
+        if ($secretName -notin $current) { Invoke-TreeChecked npx --no-install wrangler secret put $secretName --name xmas-tree }
+    }
+    $confirmed = @(Get-TreeSecretNames)
+    if (@($required | Where-Object { $_ -notin $confirmed }).Count) { throw '仍有必需的 Secret 缺失，保持维护。' }
+}
+```
+
+新生成的值分别存入密码管理器。Cloudflare 不会再显示已保存的明文。保留已有的 `IP_SALT`、`UNSUB_SECRET` 和 `EMAIL_CODE_SECRET`，避免令尚在使用的限流标识、邮件入口或验证码失效。[Workers Secrets](https://developers.cloudflare.com/workers/configuration/secrets/)
+
+## 4. 原 D1 数据备份、迁移与恢复
+
+业务仍处于停写状态。在**受限、加密的非系统盘**建立本次备份目录，限制为本人和 Windows SYSTEM 可读取。备份 SQL 含私人数据。以下 PowerShell 命令使用 D:，应先确认该盘加密且空间充足。
+
+```powershell
+. {
+    $backupDir = Join-Path 'D:\private-backups\xmas-tree' (Get-Date -Format 'yyyyMMdd-HHmmss')
+    New-Item -ItemType Directory -Path $backupDir -ErrorAction Stop | Out-Null
+    $sid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+    Invoke-TreeChecked icacls $backupDir /inheritance:r /grant:r "*${sid}:(OI)(CI)F" '*S-1-5-18:(OI)(CI)F'
+    Invoke-TreeChecked npx --no-install wrangler d1 time-travel info xmas-tree
+    npm run db:backup -- $backupDir
+    if ($LASTEXITCODE -ne 0) { throw '远程导出失败。' }
+    $dump = @(Get-ChildItem -LiteralPath $backupDir -File -Filter '*.sql')
+    if ($dump.Count -ne 1 -or $dump[0].Length -le 0) { throw '未得到唯一的非空 SQL 导出。' }
+    Get-FileHash -Algorithm SHA256 -LiteralPath $dump[0].FullName
+    Get-TreeMigrationPlan | Format-List
+}
+```
+
+保存书签、哈希、时间和备份位置，复核待执行文件。运营者批准本次迁移后再执行。
+
+```powershell
+. {
+    Invoke-TreeChecked npm run db:migrate:remote
+    $after = Get-TreeMigrationPlan
+    if (-not $after.LedgerPresent -or $after.Pending.Count -gt 0) { throw '迁移账本校验未通过，继续维护。' }
+    Invoke-TreeChecked npx --no-install wrangler d1 execute xmas-tree --remote --command "SELECT name, applied_at FROM d1_migrations ORDER BY id"
+    Invoke-TreeChecked npx --no-install wrangler d1 execute xmas-tree --remote --command "SELECT COUNT(*) AS pending_legacy_counts FROM legacy_lengths"
+}
+```
+
+`0001` 为既有基线记账，`0002–0003` 增加验证、来信计数、队列和举报。`0004` 保留已验证地址并使旧短期验证码过期。`0005` 保守核算旧发送中任务并回填摘要待办。`0006` 索引举报关联，`0007` 建立主人活动修订号和旧留言精确字素回填清单。`0008` 为过期验证码、限流清理建立索引。后台每轮最多修复 12 条旧留言；业务版本和 Cron 生效后再次查询 `pending_legacy_counts`，归零后再完成准确计数验收。
+
+Wrangler 4.173.1 的 `d1 migrations list --remote` 会先尝试 `CREATE TABLE IF NOT EXISTS` 初始化账本。本手册在盘点、备份准备和应用后复核时均使用只读 `SELECT`。Wrangler 在实际应用迁移时依据 `d1_migrations` 跳过已记账文件。失败文件回滚，之前成功的迁移保留。先检查账本并在隔离数据副本重演失败，再修复。在同一原库手工重跑 `schema.sql` 或原始 `ALTER TABLE` 都可能破坏数据。[迁移机制](https://developers.cloudflare.com/d1/reference/migrations/)
+
+代码异常时优先切回已验证的**同门禁版本或固定 503 维护版本**，单独停 Cron。只在确认数据损坏且运营者批准覆盖生产数据后恢复 D1。先另存恢复前的最新备份，停止写入和发送，核对目标书签。恢复覆盖书签之后的写入，可能重新引入已删除内容、已消费验证码和旧发信游标。对照删除记录、DirectMail 受理记录和额度流水处理差异，核查完成前继续维护。
+
+```powershell
+. {
+    # 仅用于已获单独批准的数据灾难恢复
+    $restoreBookmark = Read-Host '输入已核准、已核对的恢复书签'
+    if ([string]::IsNullOrWhiteSpace($restoreBookmark)) { throw '缺少已核准的恢复书签。' }
+    Invoke-TreeChecked npx --no-install wrangler d1 time-travel restore xmas-tree --bookmark $restoreBookmark
+}
+```
+
+免费 D1 Time Travel 的恢复窗口为 7 天，独立 SQL 备份应另行管理权限和到期销毁。[D1 Time Travel](https://developers.cloudflare.com/d1/reference/time-travel/)
+
+## 5. 只走一个正式发布入口
+
+**常规发布使用 Workers Builds。** 确认上述 D1 迁移成功、配置和缺少的 Secrets 已就绪后，启用仅 `main` 的生产触发器。仓库 `Mumao233/xmas-tree`，根目录 `/`，使用项目锁文件，Deploy command 为 `npx --no-install wrangler deploy`。PR 和非生产构建保持关闭。运营者批准合并后，由这一次 `main` 更新触发发布；保存 Build 日志、Git SHA、Worker 版本及当前 Deployment ID。仓库授权和 PR 已合并都不能单独证明 Worker 发布成功。[Workers Builds](https://developers.cloudflare.com/workers/ci-cd/builds/configuration/)
+
+**人工发布是替代路径。** 仅在运营者明确选择人工发布、关闭 `main` 自动部署并确认没有在途构建时使用。从已审核、已合并的精确 `main` 提交执行。常规自动发布完成后跳过整段。
+
+```powershell
+. {
+    Invoke-TreeChecked git fetch origin main
+    $approvedSha = Read-Host '输入已批准发布的完整 main 提交 SHA'
+    $headSha = Invoke-TreeChecked git rev-parse HEAD
+    $mainSha = Invoke-TreeChecked git rev-parse origin/main
+    if ($approvedSha -notmatch '^[0-9a-fA-F]{40}$' -or $headSha -ne $approvedSha -or $mainSha -ne $approvedSha -or (Invoke-TreeChecked git status --porcelain)) { throw '请在已批准 main 的干净检出目录执行。' }
+    Invoke-TreeChecked npm ci
+    Invoke-TreeChecked npx --no-install wrangler deploy
+    Invoke-TreeChecked npx --no-install wrangler deployments list --name xmas-tree
+}
+```
+
+发布后复核 Custom Domain、静态资源门禁、生产变量、旧域名入口状态、Secrets 名称和两条 UTC Cron。每十分钟常规处理一次，12 月 24 日 UTC 12:00–15:58 每两分钟追加处理。Cron 变更需要传播时间；通过控制台 **Cron Events** 和诊断统计核对实际触发。若现有库有待发送邮件，业务部署后 Cron 即可投递，需在批准的投递窗口内发布，或预先审核暂停发信的版本。将 ECS 前台设为 503 不会停止 Worker 后台发信。
+
+## 6. ECS 原点连通性
+
+以下在目标 ECS 的 Bash 中执行，无需任何访问密钥。分别记录 DNS、证书、HTTP 状态、首字节和总时长。每次 curl 为独立连接，便于和本人先前的 30 次结果对照。
 
 ```bash
-upstream='填入实际的原生上游全名'
-dig +time=3 +tries=2 "$upstream" A
-openssl s_client -connect "$upstream:443" -servername "$upstream" -verify_hostname "$upstream" -verify_return_error -brief </dev/null
-for i in $(seq 1 10); do
-  curl --proto '=https' -sS -o /dev/null --connect-timeout 5 --max-time 15 \
-    -w 'status=%{http_code} dns=%{time_namelookup} tcp=%{time_connect} tls=%{time_appconnect} ttfb=%{time_starttransfer} total=%{time_total}\n' \
-    "https://$upstream/style.css"
+set -euo pipefail
+origin=origin-tree.senory.cn
+# 业务版本配置完整时选 403，维护版本选 503。
+read -rp '本轮预期的直连状态（403 或 503）：' expected_origin_status
+[[ "$expected_origin_status" == 403 || "$expected_origin_status" == 503 ]] || exit 1
+addresses=$(dig +time=3 +tries=2 +short "$origin" A)
+grep -Eq '^([0-9]{1,3}\.){3}[0-9]{1,3}$' <<< "$addresses" || { echo '上游未解析到 IPv4 地址'; exit 1; }
+openssl s_client -connect "$origin:443" -servername "$origin" -verify_hostname "$origin" -verify_return_error -brief </dev/null
+bad=0
+for i in $(seq 1 30); do
+  if metrics=$(curl --proto '=https' --connect-timeout 8 --max-time 35 -sS -o /dev/null \
+    -w '%{http_code} dns=%{time_namelookup} tcp=%{time_connect} tls=%{time_appconnect} ttfb=%{time_starttransfer} total=%{time_total}' \
+    "https://$origin/style.css"); then
+    printf 'sample=%s status=%s\n' "$i" "$metrics"
+    [[ "${metrics%% *}" == "$expected_origin_status" ]] || bad=1
+  else
+    echo "sample=$i transport_failed"; bad=1
+  fi
 done
-nginx -v
-nginx -V 2>&1
+for path in / /api/admin/mail; do
+  status=$(curl --proto '=https' --connect-timeout 8 --max-time 35 -sS -o /dev/null -w '%{http_code}' "https://$origin$path")
+  printf '%s status=%s\n' "$path" "$status"
+  [[ "$status" == "$expected_origin_status" ]] || bad=1
+done
+[[ "$bad" -eq 0 ]] || { echo '上游验收未通过，暂停开放' >&2; exit 1; }
 ```
 
-模板见 [tree.conf.template](deploy/nginx/tree.conf.template)。放进现有 http {} 的 include 目录。要求开源 Nginx **1.27.3 或更高**及 http_realip_module；上游 `resolve` + shared zone 支持运行时更新地址与连接复用。确认 ECS 系统 CA 路径、VPC resolver、TLS 模块和目录权限。较低版本先在独立环境验证兼容升级，保持本站关闭。不要在系统上直接覆盖主站文件。若 ECS 前还有其他负载均衡，本模板会按连接对端识别 IP，需要另行确认可信网络拓扑。[Nginx upstream](https://nginx.org/en/docs/http/ngx_http_upstream_module.html#server)
+维护或生产配置缺项时预计 503。业务版本且配置完整时，直接访问以上三个路径均须 403。通过 Nginx 的正向鉴权属于下一节。若出现证书失败、超时或任何未认证的 200/重定向，记录无隐私的状态及时延，暂停开放并核查。
+
+## 7. ECS 独立 Nginx 站点和回滚
+
+适用于在 `http {}` 引入 `/etc/nginx/conf.d/*.conf` 的 Linux。需要开源 Nginx **1.27.3+**、SSL 和 `http_realip_module`。模板通过上游 `zone + resolve` 刷新 DNS 并复用连接。固定 upstream server、Host 和 SNI 均为 `origin-tree.senory.cn`，连接、发送、读取超时分别为 8、20、30 秒，并验证上游证书。模板覆盖真实 IP 及代理头，使用原始 TCP 对端；ECS 前存在额外负载均衡时需先核对真实网络拓扑。[Nginx 上游文档](https://nginx.org/en/docs/http/ngx_http_upstream_module.html#server) · [本站模板](deploy/nginx/tree.conf.template)
+
+8 秒用于建立上游连接，20 秒和 30 秒分别限制相邻两次上游写入、读取之间的等待时间。浏览器常规业务 API 另有 20 秒总等待时间。此前 P95 约 2.6 秒来自维护响应，业务版本仍须记录真实写入和读信的 TTFB、总时长及超时率。模板通过 `proxy_next_upstream off` 禁止跨地址重试。POST 超时后服务端可能已经保存数据，请先核对结果；留言表单在重试同一份草稿时复用原 `requestId`。
+
+从批准的 Git 提交将模板送至 ECS 单独的发布目录。在该目录保留 `deploy/nginx/tree.conf.template`，使用 root 交互式 Bash。先准备 `tree.mumao.cc` 独立证书，可用阿里云 DNS-01 验证签发，放到 `/etc/nginx/tls/tree/fullchain.pem` 和 `privkey.pem`。限制私钥及备份目录权限。DNS 尚未切流时可以先完成证书和回环验收。既有配置中若另有相同 server_name，先确认唯一生效的树站点文件，避免重复 server 或覆盖主站。
 
 ```bash
-# 在 ECS 的 root 交互式 bash 里操作，禁用 shell tracing
+set -euo pipefail
 set +x
-install -d -m 700 /etc/nginx/tree-private
 umask 077
-read -rsp '粘贴同一 PROXY_SECRET: ' tree_secret && echo
-if [[ "$tree_secret" =~ ^[A-Za-z0-9_-]{32,128}$ ]]; then
-  printf 'proxy_set_header X-Tree-Proxy "%s";\n' "$tree_secret" > /etc/nginx/tree-private/proxy-header.conf
-else
-  echo '格式不符，停止安装'; unset tree_secret; exit 1
-fi
-unset tree_secret
-```
-
-先为 tree.mumao.cc 取得独立证书。可用阿里云 DNS-01 验证签发，站点 A 记录尚未切流时也可完成。将 fullchain.pem、privkey.pem 放入模板列出的目录并限制私钥读取权限。选择站点自己的配置备份名，验证 `nginx -t` 后平滑重载。勿把 `nginx -T`、调试转储或密钥文件发到工单。生产普通访问日志只写时间、方法、状态、字节、耗时。敏感 URI、查询、请求体、Referer、Cookie、代理密钥不写入；本站 error_log 禁止转储请求行。另核对 ECS 默认 vhost、上层日志采集、Cloudflare Logpush/Trace 等是否另存完整请求。
-
-**安装与单站回退示例。** 在项目目录打开 ECS 的 root shell。以下路径适用于从 http {} 引入 /etc/nginx/conf.d/*.conf 的系统；若当前发行版使用 sites-enabled，请改为本站对应文件。先记录独立站点是否已存在。下例使用批准过的模板、系统 CA 和已就绪证书。
-
-```bash
-read -rp '实际 workers.dev 上游: ' upstream
-[[ "$upstream" =~ ^[a-z0-9-]+\.[a-z0-9-]+\.workers\.dev$ ]] || exit 1
+nginx -v
+nginx -V 2>&1 | grep -o -- '--with-http_realip_module'
+nginx -t
+test -s deploy/nginx/tree.conf.template
+test -s /etc/nginx/tls/tree/fullchain.pem
+test -s /etc/nginx/tls/tree/privkey.pem
+test -d /etc/nginx/conf.d
+openssl x509 -in /etc/nginx/tls/tree/fullchain.pem -noout -checkend 0
+openssl x509 -in /etc/nginx/tls/tree/fullchain.pem -noout -checkhost tree.mumao.cc | grep -F 'does match certificate'
+for resolver in 100.100.2.136 100.100.2.138; do
+  addresses=$(dig @"$resolver" +time=3 +tries=2 +short origin-tree.senory.cn A)
+  grep -Eq '^([0-9]{1,3}\.){3}[0-9]{1,3}$' <<< "$addresses" || { echo "VPC DNS $resolver 未返回 IPv4 地址"; exit 1; }
+done
+install -d -m 700 /etc/nginx/tree-private
 site=/etc/nginx/conf.d/tree.mumao.cc.conf
-candidate=$(mktemp /etc/nginx/tree-private/tree.XXXXXX)
-sed "s/WORKER_FQDN/$upstream/g" deploy/nginx/tree.conf.template > "$candidate"
-if [[ -e "$site" ]]; then
-  cp -a "$site" "/etc/nginx/tree-private/tree.before-$(date -u +%Y%m%dT%H%M%SZ).conf"
+release=$(mktemp -d /etc/nginx/tree-private/release.XXXXXXXX)
+printf '本站发布备份目录 %s\n' "$release"
+header=/etc/nginx/tree-private/proxy-header.conf
+if [[ ! -s "$header" ]]; then
+  read -rsp '从密码管理器输入与 Worker 一致的 PROXY_SECRET：' tree_secret
+  printf '\n'
+  [[ "$tree_secret" =~ ^[A-Za-z0-9_-]{32,128}$ ]] || { unset tree_secret; exit 1; }
+  secret_tmp=$(mktemp /etc/nginx/tree-private/.proxy.XXXXXXXX)
+  printf 'proxy_set_header X-Tree-Proxy "%s";\n' "$tree_secret" > "$secret_tmp"
+  unset tree_secret
+  chmod 600 "$secret_tmp"
+  mv -fT "$secret_tmp" "$header"
 fi
-install -m 0644 "$candidate" "$site"
-nginx -t && systemctl reload nginx
+ca=/etc/ssl/certs/ca-certificates.crt
+[[ -s "$ca" ]] || ca=/etc/pki/tls/certs/ca-bundle.crt
+test -s "$ca"
+sed "s@/etc/ssl/certs/ca-certificates.crt@$ca@g" deploy/nginx/tree.conf.template > "$release/candidate.conf"
+grep -Fq 'server origin-tree.senory.cn:443 resolve;' "$release/candidate.conf"
+grep -Fq 'proxy_set_header Host origin-tree.senory.cn;' "$release/candidate.conf"
+grep -Fq 'proxy_ssl_name origin-tree.senory.cn;' "$release/candidate.conf"
 ```
 
-回滚已有站点时，用核对过的独立备份 `install -m 0644 /etc/nginx/tree-private/<已核对备份> /etc/nginx/conf.d/tree.mumao.cc.conf`，再 `nginx -t && systemctl reload nginx`。首次建站没有旧 vhost，应保留 tree 的专属 server_name、证书和安全日志，将其 location 改回固定 503，以免域名请求落入主站默认 vhost。
+准备**可直接接管该站的 503 配置**，即使首次安装没有旧站点，也能让该域名继续落在专属 server。不要把查询参数、完整 URI、Cookie、Bearer、Referer 或代理头写入日志。不要输出含 Secrets 的 `nginx -T`。另核查上层采集、Cloudflare 跟踪和默认站点日志。
 
 ```bash
-# 已用真实上游替换模板全部 WORKER_FQDN，且已核准 CA/DNS/TLS 路径
-# 本机经正式 Host、SNI、证书及密钥路径探测，DNS 尚不必对外
-for i in $(seq 1 10); do
-  curl --proto '=https' --resolve tree.mumao.cc:443:127.0.0.1 --connect-timeout 5 --max-time 20 \
-    -sS -o /dev/null -w 'status=%{http_code} tls=%{time_appconnect} ttfb=%{time_starttransfer} total=%{time_total}\n' \
-    https://tree.mumao.cc/style.css
+cat > "$release/maintenance.conf" <<'NGINX'
+server {
+    listen 80;
+    server_name tree.mumao.cc;
+    access_log off;
+    error_log /dev/null emerg;
+    return 503;
+}
+server {
+    listen 443 ssl;
+    server_name tree.mumao.cc;
+    ssl_certificate /etc/nginx/tls/tree/fullchain.pem;
+    ssl_certificate_key /etc/nginx/tls/tree/privkey.pem;
+    ssl_protocols TLSv1.2 TLSv1.3;
+    access_log off;
+    error_log /dev/null emerg;
+    add_header Cache-Control "private, no-store" always;
+    return 503;
+}
+NGINX
+# 使用同一目录的临时文件原子替换。避免覆盖软链接所指向的其他站点。
+[[ ! -L "$site" ]] || { echo '请先核对该站点的软链接和加载目录'; exit 1; }
+put_tree_site() {
+  local tmp
+  tmp=$(mktemp /etc/nginx/conf.d/.tree-site.XXXXXXXX) || return 1
+  install -m 0644 "$1" "$tmp" && mv -fT "$tmp" "$site"
+}
+if [[ -f "$site" ]]; then
+  cp -p "$site" "$release/rollback.conf"
+else
+  cp "$release/maintenance.conf" "$release/rollback.conf"
+  put_tree_site "$release/maintenance.conf"
+  nginx -t && systemctl reload nginx || { echo '首次维护站未就绪，保持 DNS 未切流'; exit 1; }
+fi
+put_tree_site "$release/candidate.conf"
+if ! nginx -t || ! systemctl reload nginx; then
+  if ! put_tree_site "$release/rollback.conf" || ! nginx -t || ! systemctl reload nginx; then
+    echo '回退未验证，保持 DNS 未切流并检查 Nginx 状态' >&2
+    exit 2
+  fi
+  echo '已重载本站回退配置'
+  exit 1
+fi
+```
+
+验收未完成时，将新域名的访问限制为验收来源，或保持公开 DNS 未切流。在 ECS 本机以正式 Host 和 SNI 通过 Nginx 访问。CSS 和首页应为 200，未携带管理员令牌请求诊断接口应为 404。证书校验要保持开启。
+
+```bash
+for path in / /style.css /api/admin/mail; do
+  expected=200
+  [[ "$path" != '/api/admin/mail' ]] || expected=404
+  if metrics=$(curl --proto '=https' --resolve tree.mumao.cc:443:127.0.0.1 --connect-timeout 8 --max-time 35 \
+    -sS -o /dev/null -w '%{http_code} tls=%{time_appconnect} ttfb=%{time_starttransfer} total=%{time_total}' \
+    "https://tree.mumao.cc$path") && [[ "${metrics%% *}" == "$expected" ]]; then
+    printf '%s status=%s\n' "$path" "$metrics"
+  else
+    printf '本站验收失败：%s；结果 %s，预期 %s\n' "$path" "$metrics" "$expected" >&2
+    put_tree_site "$release/rollback.conf" && nginx -t && systemctl reload nginx || { echo '回退失败，需检查 Nginx 状态' >&2; exit 2; }
+    exit 1
+  fi
 done
 ```
 
-认证后静态文件应返回 200。Worker API 与主人/退订/邮件页 private, no-store、no-referrer；Nginx 关闭 proxy_cache 与自动上游重试，公开静态文件仍可由浏览器按资源响应缓存。DNS、TLS、HTTP、首字节或多轮探测失败时保存上面的**无隐私指标**和 ECS 地域、Nginx 版本，保持入口维护，复查 DNS、路由、防火墙和证书链。紧急关闭时仅将 tree 的 HTTPS location 换为固定 503，再执行 nginx -t 与 reload；回滚以该站点原始模板备份恢复，停 Worker Cron/发信需要在 Cloudflare 单独处理。
+**单站回滚或紧急关闭。** 在上述 root 会话中运行下面的一个分支。若是新会话，先设置 `site=/etc/nginx/conf.d/tree.mumao.cc.conf`、`release` 为发布时记录的目录，再定义上面的 `put_tree_site` 函数。首次回滚使用的 `rollback.conf` 本身就是维护站。需要停发邮件或停止 Worker 数据修改时，还须独立处理 Worker 版本和 Cron。
 
-## 5. 发布和开放
-
-1. 运营者核对生产安全配置及真实额度，确认待合并 PR 的检查全部通过、备份已验证、迁移账本完整。合并后由 main 的 Workers Builds 运行发布。记录真实部署 ID 和提交 SHA；失败则保留维护入口。
-2. 在控制台确认 workers.dev 上游、无其他域名绕过、两个 UTC Cron。直连动态页与静态文件均应拒绝。核对后台诊断待办、错误、余额、历史计数修复完成。用 ECS 本机的 `--resolve` 做认证后检查，再由阿里云 DNS 给 tree 的 A 记录指向 ECS。IPv6 可用且监听/证书完成前不要加 AAAA。仅本机通过时不能推断校园网、运营商网络或微信可用。
-3. 在正式开放前，限制新站点的验收来源，使用本人授权的测试邮箱验证 DirectMail，避免从真实访客产生测试邮件。按建树→验证码→确认信→合并提醒→退订逐项核对服务商受理、实际投递、垃圾箱、时间、模板和链接。生产拆信邮件只能在固定解锁时刻之后验收。后台受理成功不等于收件箱收到。
-4. 运营者使用浏览器或安全 HTTP 客户端访问 GET /api/admin/mail。以 Authorization: Bearer 传管理令牌，PowerShell 7 可用以下交互方式。观察 byStatus、recent、quota、maintenance，若积压增加而额度归零，按北京时间次日补发；若有 uncertain，查询 DirectMail 服务商记录再处置，勿手动重发整个队列。
-
-```powershell
-$adminToken = Read-Host '管理令牌' -AsSecureString
-Invoke-RestMethod 'https://tree.mumao.cc/api/admin/mail' -Authentication Bearer -Token $adminToken
-# 只列待处理编号、类别和时间，详细说明及联系方式留在受控会话中查阅
-$openReports = Invoke-RestMethod 'https://tree.mumao.cc/api/admin/reports' -Authentication Bearer -Token $adminToken
-$openReports.reports | Select-Object id,category,created_at
-Remove-Variable adminToken
+```bash
+# 常规回滚，恢复这个 tree 站发布前的配置
+put_tree_site "$release/rollback.conf" && nginx -t && systemctl reload nginx
+# 紧急关闭——若需要保持该域名返回 503，改为执行本行
+# put_tree_site "$release/maintenance.conf" && nginx -t && systemctl reload nginx
 ```
 
-5. 真机验收 iOS 微信和 Android 微信。分别走建树、保存主人链接、匿名/署名长文本输入、键盘遮挡、页面返回及重新进入、复制降级、海报长按保存、扫码回公开树、弱网重试、设置/解绑。正式解锁后验主人导出及大树分图。微信右上角菜单的分享表现由客户端决定。公开页提供 OG，未接入微信登录、订阅或官方 JS-SDK。
-6. 核对投诉值班与处理、保留期和备份销毁时间、数据跨境及备案，解除验收来源限制后才开放。网站独立开关见 README。发生问题时先关闭相关功能或该站点访问，再决定是否回滚。真实 ECS 时延、真实收件、额度、备案、自动部署设置和微信真机都以本人验收记录为准。
+## 8. DNS、邮件、浏览器和正式开放
 
-[迁移机制](https://developers.cloudflare.com/d1/reference/migrations/) · [D1 Time Travel](https://developers.cloudflare.com/d1/reference/time-travel/) · [Cron Triggers](https://developers.cloudflare.com/workers/configuration/cron-triggers/)
+1. 通过上游拒绝检查和 ECS 本机正向检查后，在**阿里云 DNS 的 mumao.cc 区域**核对或新增 `tree` 的 A 记录，指向该 ECS 公网 IPv4。已有记录先保存值、TTL 和回滚方案。IPv6 监听、证书及路由独立通过验收后才发布 AAAA。保留 `senory.cn` 在 Cloudflare 的权威 DNS、已有 Custom Domain 及 `mumao.cc` 主站配置。
+2. 从 ECS 外部和实际校园网检查 `tree.mumao.cc` 的 DNS、HTTPS、首页和静态请求，再独立请求 `origin-tree.senory.cn` 验证拒绝。记录地区、时间、状态码、TTFB 和总时长。不要把主人链接、退订链接或私人页内容存进工单。
+
+```powershell
+. {
+    Resolve-DnsName tree.mumao.cc -Type A
+    Resolve-DnsName origin-tree.senory.cn -Type A
+    foreach ($uri in 'https://tree.mumao.cc/','https://tree.mumao.cc/style.css','https://origin-tree.senory.cn/style.css') {
+        $expected = if (([uri]$uri).Host -eq 'tree.mumao.cc') { '200' } else { '403' }
+        $metrics = Invoke-TreeChecked curl.exe --proto '=https' --connect-timeout 8 --max-time 35 -sS -o NUL -w '%{http_code} tls=%{time_appconnect} ttfb=%{time_starttransfer} total=%{time_total}' $uri
+        "$uri status=$metrics"
+        if (($metrics -split ' ')[0] -ne $expected) { throw "状态不符，预期 $expected，请暂停开放。" }
+    }
+}
+```
+
+3. 在受控终端检查诊断。观察队列积压、已预占、已受理、失败及不确定结果、额度和后台维护。结果不确定时，先在 DirectMail 对账。避免人工整批重发。生产故障使用支持的开关 `STOP_NEW_TREES`、`STOP_NEW_MESSAGES`、`STOP_NOTIFICATIONS` 独立抑制对应业务；普通读信不依赖邮件。更改必须进入批准的 Worker 配置和版本。
+
+```powershell
+. {
+    $adminToken = Read-Host '管理令牌' -AsSecureString
+    try {
+        $summary = Invoke-RestMethod 'https://tree.mumao.cc/api/admin/mail' -Authentication Bearer -Token $adminToken
+        $summary | Select-Object now,config,maintenance,byStatus,quota,recent
+        $cases = Invoke-RestMethod 'https://tree.mumao.cc/api/admin/reports' -Authentication Bearer -Token $adminToken
+        $cases.reports | Select-Object id,category,created_at
+    } finally {
+        Remove-Variable adminToken,summary,cases -ErrorAction SilentlyContinue
+    }
+}
+```
+
+4. 获得真实投递授权后，只使用本人同意的测试收件地址。验证选填邮箱建树、必要验证码、确认信、独立通知开关、首封后 30 分钟合并提醒、退订和解绑。区分 DirectMail 受理、服务商投递记录和实际收件箱/垃圾箱。正式拆信邮件只能在北京时间 2026-12-24 20:00 到达后验收。邮件入口必须使用公开域名，确认信的主人链接仅交给已验证地址。
+5. 在普通桌面浏览器、iOS 微信和 Android 微信验收。保存主人链接，用另一窗口打开公开链接、匿名或署名挂球、输入长文本、遮挡键盘后返回、切换页面并恢复、弱网重试。检查剪贴板失败可选择文本、海报可长按保存、扫码回到公开树、设置与解绑，正式解锁后再验 TXT 和多页私人 PNG。微信右上角菜单的实际卡片样式以客户端为准。
+6. 保存验收记录，确认正式页脚实际展示、其余合规事项、投诉响应、备份和保留安排后开放。部署失败、异常邮件或回源问题，先保持树站维护；按本手册分别决定站点、Worker 版本、Cron 及 D1 的恢复措施。
+
+[Cron Triggers](https://developers.cloudflare.com/workers/configuration/cron-triggers/) · [邮件可靠性](docs/mail-reliability.md) · [Phase A 状态](docs/phase-a-status.md)
