@@ -521,7 +521,7 @@ async function startVerification(c, id, { email, christmas, realtime, version = 
     sql: "SELECT 1 FROM email_verifications WHERE tree_id=? AND email_version=? AND challenge_id=? AND expires_at>?",
     binds: (dispatchTime) => [id, version, challenge, dispatchTime],
   };
-  const res = await sendWithQuota(c.env, c.db, c.now, { to: email, ...verifyMail({ code }) }, guard);
+  const res = await sendWithQuota(c.env, c.db, c.now, { to: email, ...verifyMail({ code, siteUrl: siteUrl(c.env) }) }, guard);
   if (res.outcome === "sent" || res.outcome === "uncertain") {
     return { ok: true, status: 200, data: {
       email: maskEmail(email), delivery: res.outcome, cooldown: CODE_COOLDOWN / 1000, expiresIn: CODE_TTL / 1000,

@@ -95,7 +95,7 @@ describe("新来信提醒", () => {
     await cron(BEFORE + 31 * MIN);
     const mails = outbox("digest");
     expect(mails).toHaveLength(1);
-    expect(mails[0].subject).toBe("🎄 有人刚刚为你的圣诞树挂上了一份祝福");
+    expect(mails[0].subject).toBe("又有朋友为你挂上了圣诞球");
     expect(mails[0].text).toContain("来信人：小林");
     expect(mails[0].text).toContain("留言字数：90 字");
     expect(mails[0].text).toContain("共计 90 字");
@@ -113,7 +113,8 @@ describe("新来信提醒", () => {
     expect(outbox("digest")).toHaveLength(0);
     await cron(BEFORE + 31 * MIN);
     const [first] = outbox("digest");
-    expect(first.subject).toContain("又有 3 份祝福");
+    expect(first.subject).toBe("又有朋友为你挂上了圣诞球");
+    expect(first.html).toContain("又有 3 颗圣诞球挂上了你的树");
     expect((first.text.match(/来信人：小林/g) || []).length).toBe(2);
     expect(first.text).toContain("来信人：小陈");
     expect(first.text).toContain("已经收到了 3 封来信");
