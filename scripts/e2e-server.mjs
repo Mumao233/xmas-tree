@@ -38,6 +38,6 @@ if (await run(["d1", "migrations", "apply", "xmas-tree", "--local", "--persist-t
     BEIAN_HOSTS: "localhost", DAILY_MAIL_LIMIT: "180", DIGEST_RESERVE: "10",
   };
   const vars = Object.entries(bindings).flatMap(([k,v]) => ["--var", k + ":" + v]);
-  await run(["dev", "--local", "--ip", "127.0.0.1", "--port", String(port),
+  await run(["dev", "--local", "--infer-origin-from-routes=false", "--ip", "127.0.0.1", "--port", String(port),
     "--inspector-port", String(port + 100), "--persist-to", state, ...vars]);
 }

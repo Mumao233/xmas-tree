@@ -9,5 +9,5 @@ const vars = {
 };
 const args = Object.entries(vars).flatMap(([name,value]) => ["--var", name + ":" + value]);
 const child = spawn(process.execPath, [resolve("node_modules/wrangler/bin/wrangler.js"),
-  "dev", "--local", "--ip", "127.0.0.1", "--port", "8787", ...args], {stdio:"inherit", windowsHide:true});
+  "dev", "--local", "--infer-origin-from-routes=false", "--ip", "127.0.0.1", "--port", "8787", ...args], {stdio:"inherit", windowsHide:true});
 child.on("exit", code => { process.exitCode = code ?? 1; });
