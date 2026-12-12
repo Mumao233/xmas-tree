@@ -45,5 +45,6 @@ STOP_NEW_MESSAGES = "0"
 STOP_NOTIFICATIONS = "0"
 PURGE_AFTER = "2027-01-24T16:00:00Z"
 ENABLE_AUTO_PURGE = "0"
-BEIAN_HOSTS = ""
+# 本人已确认（2026-12-11）备案覆盖 tree.mumao.cc。判断依据是 SITE_URL 的域名，不是上游 Host。
+BEIAN_HOSTS = "tree.mumao.cc"
 # REPORT_NOTIFY_EMAIL is optional. Secrets and rollout order are in DEPLOY.md.

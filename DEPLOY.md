@@ -10,7 +10,7 @@
 | D1 | 名称 xmas-tree，ID `8be53617-9b9d-4697-8db9-413a24bde07d`。原 schema.sql 已导入，后续只跑 migrations。 |
 | 邮件 | 杭州 HTTPS API，发件地址 christmas@notify.mumao.cc，显示名「圣诞树来信」。检查发信域名验证、SPF/DKIM、退信和投诉，RAM 仅需 dm:SingleSendMail。 |
 | 数量 | 生产 DAILY_MAIL_LIMIT=20000，由本人于 2026-12-11 确认。阿里云账户自身的日发送上限仍以控制台为准，超出时由服务商拒绝并按额度错误跨日补发。DIGEST_RESERVE 限制所有非拆信类型，必须小于实际日额度才有验证码可用。 |
-| 备案 | BEIAN_HOSTS 默认为空。核对网站及主体备案、公安备案、交互服务、个人信息境外处理、运营主体和投诉渠道，确认适用后开放。详见 [平台与备案依据](docs/platform-limits.md)。 |
+| 备案 | BEIAN_HOSTS = tree.mumao.cc，本人于 2026-12-11 确认备案覆盖该域名，正式站点页脚展示主体备案号和公安备案号（含官方图标）。交互服务、个人信息境外处理、运营主体和投诉渠道仍按清单核对。详见 [平台与备案依据](docs/platform-limits.md)。 |
 
 ## 2. 隔离预览与首次安全状态
 

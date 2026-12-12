@@ -27,7 +27,7 @@ SingleSendMail 官方文档对 URL 传参给出的正文上限约 80 KB；约 8 
 
 ## 网站备案和公安联网备案
 
-《非经营性互联网信息服务备案管理办法》要求服务提供者在网站主页底部标明备案编号并链接备案管理系统。阿里云的备案指南明确区分地区：广东备案的网站底部悬挂**主体备案号**。本项目给定的网站备案号为 **粤ICP备2026191714号-1**，主体备案号为 **粤ICP备2026191714号**。页脚按广东口径使用后者，前者用于运营者核对实际网站记录。生产域名通过核对后才加入 `BEIAN_HOSTS`。[国务院公报原文](https://www.gov.cn/gongbao/content/2005/content_93018.htm) · [工信部备案查询](https://beian.miit.gov.cn/) · [阿里云添加 ICP 备案号和版权处理](https://help.aliyun.com/zh/icp-filing/basic-icp-service/the-icp-record-post-processing-1)
+《非经营性互联网信息服务备案管理办法》要求服务提供者在网站主页底部标明备案编号并链接备案管理系统。阿里云的备案指南明确区分地区：广东备案的网站底部悬挂**主体备案号**。本项目给定的网站备案号为 **粤ICP备2026191714号-1**，主体备案号为 **粤ICP备2026191714号**。页脚按广东口径使用后者，前者用于运营者核对实际网站记录。`tree.mumao.cc` 已由本人确认在备案覆盖范围内（2026-12-11），已加入 `BEIAN_HOSTS`。[国务院公报原文](https://www.gov.cn/gongbao/content/2005/content_93018.htm) · [工信部备案查询](https://beian.miit.gov.cn/) · [阿里云添加 ICP 备案号和版权处理](https://help.aliyun.com/zh/icp-filing/basic-icp-service/the-icp-record-post-processing-1)
 
 公安联网备案号为 **粤公网安备44010602017996号**。运营者应登录全国互联网安全管理服务平台，核对“已备案网站”详情，取得匹配的编号、展示代码和官方图标，并将图标保存到 `public/img/gongan-beian.png`（已于 2026-12-11 由本人提供并加入仓库）。缺少图标时页脚可显示文字；上线验收仍需对照平台生成的展示要求。公开查询入口与项目提供的号码相对应，实际登记范围尚待本人登录确认。[公安联网备案查询](https://beian.mps.gov.cn/#/query/webSearch?code=44010602017996) · [阿里云公安联网备案指南](https://help.aliyun.com/zh/icp-filing/basic-icp-service/the-public-security-network-for-record-and-cancellation)
 
