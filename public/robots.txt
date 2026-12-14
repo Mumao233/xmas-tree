@@ -2,3 +2,4 @@ User-agent: *
 Disallow: /t/
 Disallow: /u/
 Disallow: /api/
+Disallow: /admin

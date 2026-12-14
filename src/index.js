@@ -12,6 +12,8 @@ import { cleanupExpiredVerifications } from "./lib/email-maintenance.js";
 import { repairLegacyLengths } from "./lib/legacy-lengths.js";
 import { mailView, mailViewPage } from "./lib/mail-view.js";
 import { ingress, localMode, productionReady } from "./lib/entry.js";
+import { adminPage, consoleApi, audit, checkAdmin, countView } from "./lib/admin.js";
+import { adminMail } from "./lib/admin-data.js";
 import { SITE, beianEnabled, footerHtml } from "./lib/site.js";
 import {
   processQueue, enqueueChristmas, config,
@@ -53,7 +55,13 @@ export default {
       if (path.startsWith("/api/")) return await api(request, env, ctx, url, gate.ip);
       if (!["GET", "HEAD"].includes(request.method)) return json({ error: "请求方法无效" }, 405);
       if (/^\/mail-view\/[A-Za-z0-9]{8}$/.test(path)) return mailViewPage();
-      if (isPagePath(path)) return await page(request, env, url);
+      if (path === "/admin" || path === "/admin/" || path === "/admin.html") return await adminPage(env, url);
+      if (isPagePath(path)) {
+        const res = await page(request, env, url);
+        if (request.method === "GET" && res.ok && !path.startsWith("/u/") &&
+            (!path.startsWith("/t/") || /^\/t\/[a-zA-Z0-9]{8}\/*$/.test(path))) ctx.waitUntil(countView(env));
+        return res;
+      }
       const res = await env.ASSETS.fetch(new Request(url.origin + path, { method: request.method }));
       if (res.status >= 300 && res.status < 400) return json({ error: "找不到这个页面" }, 404);
       return res;
@@ -82,14 +90,23 @@ export async function runScheduled(env, scheduledTime) {
   await cleanupExpiredVerifications(db, now);
   const repaired = await repairLegacyLengths(db);
 
+  const flags = await db.first("SELECT notifications FROM admin_state WHERE singleton=1");
+  if (flags.notifications) env = { ...env, STOP_NOTIFICATIONS: "1" };
   if (now >= at && env.STOP_NOTIFICATIONS !== "1") await enqueueChristmas(db, now);
-  const stats = await processQueue(env, { db, queryBudget: config(env).queryBudget - db.count });
   // 每天北京时间 4 点左右清一次过期的限流计数
   const bjHour = new Date((scheduledTime || now) + 8 * HOUR).getUTCHours();
   const minute = new Date(scheduledTime || now).getUTCMinutes();
-  if (bjHour === 4 && minute < 10) {
-    await db.run("DELETE FROM rate_limits WHERE key IN (SELECT key FROM rate_limits WHERE window_start < ? LIMIT 2000)", now - 2 * DAY);
+  const cleanup = bjHour === 4 && minute < 10;
+  const stats = await processQueue(env, { db, queryBudget: config(env).queryBudget - db.count - (cleanup ? 5 : 1) });
+  if (cleanup) {
+    await db.batch([
+      db.stmt("DELETE FROM rate_limits WHERE key IN (SELECT key FROM rate_limits WHERE window_start < ? LIMIT 2000)", now - 2 * DAY),
+      db.stmt("DELETE FROM admin_sessions WHERE expires_at<=?", Date.now()),
+      db.stmt("DELETE FROM admin_audit WHERE created_at<?", now - 30 * DAY),
+      db.stmt("DELETE FROM admin_days WHERE day<?", bjDay(now - 30 * DAY)),
+    ]);
   }
+  await db.run("UPDATE admin_state SET last_cron=MAX(COALESCE(last_cron,0), ?) WHERE singleton=1", now);
   return { ...stats, repaired };
 }
 
@@ -163,6 +180,13 @@ async function api(request, env, ctx, url, clientIp) {
     return json({ error: "请求格式不对" }, 415);
   }
 
+  if (p[1] === "admin") {
+    if (p[2] === "console") return consoleApi(c, p.slice(3), bearer(request), {
+      readBody, purgeAt: purgeAt(env), resolve: adminResolveReport, removeTree: adminDeleteTree, removeMessage: adminDeleteMessage,
+    });
+    if (!await checkAdmin(c, bearer(request))) return json({ error: "Not found" }, 404);
+    c.actor = "api";
+  }
   let res;
   if (p[1] === "trees" && p.length === 2 && m === "POST") res = await createTree(c);
   else if (p[1] === "trees" && p.length === 3 && m === "GET") res = await getTree(c, p[2]);
@@ -208,6 +232,7 @@ async function createTree(c) {
   const email = typeof body.email === "string" ? body.email.trim().toLowerCase() : "";
   if (email && !isEmail(email)) return json({ error: "邮箱格式不太对" }, 400);
 
+  if (!(await c.db.first("SELECT 1 FROM admin_state WHERE singleton=1 AND trees=0"))) return closedResponse();
   const [ipCount, sCount] = (await c.db.batch([
     hitStmt(c.db, `tree:ip:${c.ip}`, DAY, c.now),
     hitStmt(c.db, `tree:s:${c.session.hash}`, DAY, c.now),
@@ -218,11 +243,13 @@ async function createTree(c) {
 
   const id = randomId(8);
   const key = randomToken();
-  await c.db.run(
-    "INSERT INTO trees (id, name, owner_hash, notify, ip_hash, session_hash, created_at) VALUES (?, ?, ?, 0, ?, ?, ?)",
+  const created = await c.db.run(
+    `INSERT INTO trees (id, name, owner_hash, notify, ip_hash, session_hash, created_at)
+     SELECT ?, ?, ?, 0, ?, ?, ? FROM admin_state WHERE singleton=1 AND trees=0`,
     id, name, await sha256Hex(key), c.ip, c.session.hash, c.now,
   );
 
+  if (!created.meta.changes) return closedResponse();
   let verification = null;
   if (email) {
     try {
@@ -269,12 +296,13 @@ async function addMessage(c, id) {
   }
 
   const tree = await c.db.first(
-    `SELECT id,
+    `SELECT id, (SELECT messages FROM admin_state WHERE singleton=1) AS paused,
             (SELECT COUNT(*) FROM messages WHERE tree_id = trees.id) AS n
        FROM trees WHERE id = ?`, id,
   );
   if (!tree) return json({ error: "这棵树不存在" }, 404);
 
+  if (tree.paused !== 0) return closedResponse();
   if (requestId) {
     const dup = await c.db.first("SELECT id, author, style, anonymous FROM messages WHERE tree_id = ? AND request_id = ?", id, requestId);
     if (dup) return json({ id: dup.id, author: dup.author, style: dup.style, anonymous: !!dup.anonymous, duplicate: true });
@@ -294,6 +322,7 @@ async function addMessage(c, id) {
   const row = await c.db.first(
     `INSERT INTO messages (tree_id, author, content, style, ip_hash, session_hash, created_at, char_count, anonymous, request_id)
      SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ? WHERE EXISTS (SELECT 1 FROM trees WHERE id = ?)
+       AND EXISTS (SELECT 1 FROM admin_state WHERE singleton=1 AND messages=0)
        AND (SELECT COUNT(*) FROM messages WHERE tree_id = ?) < ?
      ON CONFLICT(tree_id, request_id) DO NOTHING
      RETURNING id`,
@@ -652,14 +681,19 @@ async function deleteTreeByOwner(c, id) {
 
 // 按外键依赖顺序删除一棵树的全部数据
 export async function deleteTree(db, id, now = Date.now()) {
-  await db.batch([
+  return db.batch(treeDeletion(db, id, now));
+}
+
+function treeDeletion(db, id, now) {
+  return [
     db.stmt(`UPDATE reports SET tree_id=NULL, message_id=NULL, ${reportRemovalFields}
-      WHERE tree_id=? OR message_id IN (SELECT id FROM messages WHERE tree_id=?)`, now, id, id),
+      WHERE (tree_id=? OR message_id IN (SELECT id FROM messages WHERE tree_id=?))
+        AND EXISTS(SELECT 1 FROM trees WHERE id=?)`, now, id, id, id),
     db.stmt("DELETE FROM mail_jobs WHERE tree_id = ?", id),
     db.stmt("DELETE FROM email_verifications WHERE tree_id = ?", id),
     db.stmt("DELETE FROM messages WHERE tree_id = ?", id),
     db.stmt("DELETE FROM trees WHERE id = ?", id),
-  ]);
+  ];
 }
 
 // ---------- 联系 / 举报 ----------
@@ -698,20 +732,18 @@ async function createReport(c) {
 }
 
 // ---------- 诊断（需要 ADMIN_TOKEN） ----------
-async function isAdmin(c) {
-  if (!c.env.ADMIN_TOKEN) return false;
-  return safeEqual(await sha256Hex(bearer(c.request)), await sha256Hex(c.env.ADMIN_TOKEN));
-}
-
 async function adminReports(c) {
-  if (!(await isAdmin(c))) return json({ error: "Not found" }, 404);
   const status = c.url.searchParams.get("status") === "all" ? null : "open";
   const rows = await c.db.all(
-    `SELECT r.*, t.name AS tree_name, m.author AS message_author, m.created_at AS message_created_at
-       FROM reports r LEFT JOIN trees t ON t.id = r.tree_id LEFT JOIN messages m ON m.id = r.message_id
+    `SELECT r.id,r.category,r.tree_id,m.id AS message_id,r.detail,r.contact,r.status,r.note,r.created_at,
+       r.handled_at,r.content_removed_at,t.name AS tree_name,
+       CASE WHEN m.anonymous=1 THEN ? ELSE m.author END AS message_author, m.created_at AS message_created_at
+       FROM reports r LEFT JOIN messages m ON m.id=r.message_id AND (r.tree_id IS NULL OR r.tree_id=m.tree_id)
+       LEFT JOIN trees t ON t.id=COALESCE(r.tree_id,m.tree_id)
       ${status ? "WHERE r.status = 'open'" : ""} ORDER BY r.id DESC LIMIT 100`,
+    ANON_NAME,
   );
-  return json({ reports: rows.map(({ ip_hash, ...r }) => r) });
+  return json({ reports: rows });
 }
 
 // Open cases remain actionable after deletion. Closed cases retain a minimal handling receipt.
@@ -719,20 +751,20 @@ const reportRemovalFields = `content_removed_at=COALESCE(content_removed_at,?), 
   detail=CASE WHEN status='open' THEN detail END, contact=CASE WHEN status='open' THEN contact END,
   note=CASE WHEN status='open' THEN note END`;
 
-async function adminResolveReport(c, id) {
-  if (!(await isAdmin(c))) return json({ error: "Not found" }, 404);
-  const body = await readBody(c.request);
+async function adminResolveReport(c, id, suppliedBody) {
+  const body = suppliedBody ?? await readBody(c.request);
   if (!body) return json({ error: "请求格式不对" }, 400);
   const note = normalizeText(body.note);
   if (countChars(note) > 200) return json({ error: "处理备注最多 200 字" }, 400);
   const parsed = Number(id);
   if (!Number.isSafeInteger(parsed) || parsed <= 0) return json({ error: "举报不存在" }, 404);
-  const updated = await c.db.run(
-    `UPDATE reports SET status='resolved', handled_at=?, ip_hash=NULL,
+  const [, updated] = await c.db.batch([
+    audit(c, "resolve_report", String(parsed), "EXISTS(SELECT 1 FROM reports WHERE id=? AND status='open')", parsed),
+    c.db.stmt(`UPDATE reports SET status='resolved', handled_at=?, ip_hash=NULL,
        note=CASE WHEN content_removed_at IS NULL THEN ? END,
        detail=CASE WHEN content_removed_at IS NULL THEN detail END, contact=NULL
-     WHERE id=? AND status='open'`, c.now, note || null, parsed,
-  );
+     WHERE id=? AND status='open'`, c.now, note || null, parsed),
+  ]);
   if (!updated.meta.changes) {
     const exists = await c.db.first("SELECT id FROM reports WHERE id=?", parsed);
     return exists ? json({ error: "这条举报已处理" }, 409) : json({ error: "举报不存在" }, 404);
@@ -741,35 +773,25 @@ async function adminResolveReport(c, id) {
 }
 
 async function adminDeleteMessage(c, id) {
-  if (!(await isAdmin(c))) return json({ error: "Not found" }, 404);
   const parsed = Number(id);
   if (!Number.isSafeInteger(parsed) || parsed <= 0) return json({ error: "留言不存在" }, 404);
-  const [, deleted] = await c.db.batch([
-    c.db.stmt(`UPDATE reports SET message_id=NULL, ${reportRemovalFields} WHERE message_id=?`, c.now, parsed),
+  const [,, deleted] = await c.db.batch([
+    audit(c, "delete_message", String(parsed), "EXISTS(SELECT 1 FROM messages WHERE id=?)", parsed),
+    c.db.stmt(`UPDATE reports SET message_id=NULL, ${reportRemovalFields} WHERE message_id=? AND EXISTS(SELECT 1 FROM messages WHERE id=?)`, c.now, parsed, parsed),
     c.db.stmt("DELETE FROM messages WHERE id=? RETURNING id", parsed),
   ]);
+  if (!deleted.results.length && c.actor !== "api") return json({ error: "留言不存在或已删除" }, 404);
   return json({ ok: true, deleted: deleted.results.length });
 }
 
 async function adminDeleteTree(c, id) {
-  if (!(await isAdmin(c))) return json({ error: "Not found" }, 404);
-  await deleteTree(c.db, id, c.now);
-  return json({ ok: true });
-}
-
-async function adminMail(c) {
-  if (!(await isAdmin(c))) return json({ error: "Not found" }, 404);
-  const [byStatus, quota, recent] = await Promise.all([
-    c.db.all("SELECT kind, status, COUNT(*) AS n FROM mail_jobs GROUP BY kind, status ORDER BY kind, status"),
-    c.db.all("SELECT day, reserved, sent, uncertain, blocked FROM mail_quota ORDER BY day DESC LIMIT 7"),
-    c.db.all(`SELECT id, kind, status, attempts, last_error, not_before, updated_at FROM mail_jobs
-               WHERE status IN ('pending', 'leased', 'sending', 'failed', 'uncertain') ORDER BY updated_at DESC LIMIT 30`),
+  if (!/^[a-zA-Z0-9]{4,16}$/.test(id)) return json({ error: "树编号无效" }, 400);
+  const [logged] = await c.db.batch([
+    audit(c, "delete_tree", id, "EXISTS(SELECT 1 FROM trees WHERE id=?)", id),
+    ...treeDeletion(c.db, id, c.now),
   ]);
-  const maintenance = await c.db.first(`SELECT
-    (SELECT COUNT(*) FROM legacy_lengths) AS legacy_lengths,
-    (SELECT COUNT(*) FROM mail_digest_dirty) AS digest_trees,
-    (SELECT MIN(due) FROM mail_digest_dirty WHERE queued=0) AS oldest_unqueued_at`);
-  return json({ now: c.now, config: config(c.env), byStatus, quota, recent, maintenance });
+  if (!logged.meta.changes) return json({ error: "这棵树不存在或已删除" }, 404);
+  return json({ ok: true });
 }
 
 // ---------- 活动结束与数据清除 ----------
@@ -794,7 +816,11 @@ export async function purgeAll(db, now) {
     db.stmt("DELETE FROM email_verifications"),
     db.stmt("DELETE FROM messages"),
     db.stmt("DELETE FROM trees"),
-    db.stmt("DELETE FROM rate_limits"),
+    db.stmt("DELETE FROM rate_limits WHERE key NOT LIKE 'admin-login:%' OR window_start<?", now - 2 * DAY),
+    db.stmt("DELETE FROM admin_sessions WHERE expires_at<=?", Date.now()),
+    db.stmt("DELETE FROM admin_audit WHERE created_at<?", now - 30 * DAY),
+    db.stmt("DELETE FROM admin_days WHERE day<?", bjDay(now - 30 * DAY)),
+    db.stmt("UPDATE admin_state SET last_cron=? WHERE singleton=1", now),
     db.stmt("DELETE FROM mail_quota WHERE day < ?", bjDay(now)),
     db.stmt(`UPDATE reports SET tree_id=NULL,message_id=NULL, ${reportRemovalFields}
       WHERE status='open' AND (tree_id IS NOT NULL OR message_id IS NOT NULL)`, now),

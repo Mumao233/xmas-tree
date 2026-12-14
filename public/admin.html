@@ -1,0 +1,74 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#183d32">
+  <meta name="referrer" content="no-referrer">
+  <meta name="robots" content="noindex,nofollow,noarchive">
+  <title>管理后台 · 平安夜圣诞树</title>
+  <link rel="stylesheet" href="/admin.css">
+  <script type="module" src="/admin.js"></script>
+</head>
+<body>
+  <noscript>请启用 JavaScript 以登录管理后台。</noscript>
+  <a href="#main" class="skip" id="skip" hidden>跳到当前页面</a>
+  <div id="notice" role="status" aria-live="polite" hidden></div>
+  <main class="login-screen" id="login-screen" aria-labelledby="login-heading">
+    <div class="login-card">
+      <picture class="login-art" aria-hidden="true">
+        <source media="(max-width: 560px)" srcset="/img/mail/christmas-wide.png">
+        <img src="/img/share-cover.png" alt="">
+      </picture>
+      <div class="login-copy">
+        <p class="brand login-brand"><span class="tree-mark" aria-hidden="true"></span>平安夜圣诞树</p>
+        <h1 id="login-heading">管理员登录</h1>
+        <p class="login-intro">使用管理员令牌进入管理后台。</p>
+        <form id="login-form" autocomplete="off">
+          <label for="admin-token">管理员令牌</label>
+          <input id="admin-token" type="password" required autocomplete="off" autocapitalize="none" spellcheck="false" placeholder="输入管理员令牌">
+          <button class="btn primary login-submit" id="login-submit" type="submit">登录后台 <span aria-hidden="true">→</span></button>
+        </form>
+        <p class="login-note">会话有效期为 30 分钟，仅限当前页面。刷新后需重新登录。</p>
+      </div>
+    </div>
+  </main>
+  <div id="dashboard" class="dashboard" hidden>
+    <header class="mobile-head">
+      <span class="brand"><span class="tree-mark" aria-hidden="true"></span>平安夜圣诞树</span>
+      <button id="menu-toggle" type="button" aria-expanded="false" aria-controls="sidebar">打开菜单</button>
+    </header>
+    <aside id="sidebar" class="sidebar" aria-label="后台侧栏">
+      <div class="side-brand"><span class="tree-mark" aria-hidden="true"></span><div><strong>平安夜圣诞树</strong><small>管理后台</small></div></div>
+      <nav id="navigation" aria-label="后台导航"></nav>
+      <div class="account">
+        <span class="account-dot" aria-hidden="true"></span><span id="actor"></span>
+        <button id="logout" type="button">退出登录</button>
+      </div>
+    </aside>
+    <main class="main" id="main" tabindex="-1">
+      <div class="page-head">
+        <div>
+          <div class="breadcrumb">管理后台 <span aria-hidden="true">/</span> <span id="breadcrumb-view"></span></div>
+          <h1 id="view-title" tabindex="-1"></h1>
+        </div>
+        <button class="btn secondary refresh" id="refresh" type="button">刷新数据</button>
+      </div>
+      <div id="filters"></div>
+      <div id="content" aria-busy="false"></div>
+    </main>
+  </div>
+  <dialog id="confirm-dialog" aria-labelledby="confirm-title" aria-describedby="confirm-description">
+    <form id="confirm-form">
+      <h2 id="confirm-title"></h2>
+      <p id="confirm-description"></p>
+      <div id="confirm-fields"></div>
+      <p class="error-text" id="confirm-error" role="alert"></p>
+      <div class="dialog-buttons">
+        <button class="btn secondary" type="button" id="confirm-cancel">取消</button>
+        <button class="btn primary" type="submit" id="confirm-submit">确认</button>
+      </div>
+    </form>
+  </dialog>
+</body>
+</html>

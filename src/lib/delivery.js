@@ -27,6 +27,7 @@ export async function reserveAttempt(env, db, now, kind, { id = crypto.randomUUI
     `INSERT INTO mail_attempts(id,day,kind,job_id,state,started_at,expires_at,updated_at)
      SELECT ?,?,?,?,'reserved',?,?,? WHERE ? > COALESCE((
        SELECT CASE WHEN blocked THEN ? ELSE sent+uncertain+reserved END FROM mail_quota WHERE day=?),0)
+       AND (?='verify' OR EXISTS (SELECT 1 FROM admin_state WHERE singleton=1 AND notifications=0))
      RETURNING id`,
     id,
     day,
@@ -38,6 +39,7 @@ export async function reserveAttempt(env, db, now, kind, { id = crypto.randomUUI
     ceiling,
     dailyLimit,
     day,
+    kind,
   );
   return row?.id ?? null;
 }
@@ -99,7 +101,14 @@ export async function sendWithQuota(env, db, now, message, guard, claim) {
   now = nowMs(env);
   if (bjDay(now) !== bjDay(now + 15_000)) return { outcome: "quota", code: "DayRollover" };
   const id = await reserveAttempt(env, db, now, message.tag, claim);
-  if (!id) return { outcome: "quota", code: "LocalQuota" };
+  if (!id) {
+    // A pause can race a claimed job. Keep the job pending instead of
+    // treating the pause as quota exhaustion or a revoked subscription.
+    if (message.tag !== "verify" &&
+        (await db.first("SELECT notifications FROM admin_state WHERE singleton=1"))?.notifications)
+      return { outcome: "skipped", code: "Paused" };
+    return { outcome: "quota", code: "LocalQuota" };
+  }
   const dispatchTime = nowMs(env);
   if (bjDay(now) !== bjDay(dispatchTime + 15_000)) {
     await finishAttempt(db, id, dispatchTime, { outcome: "reserved_expired", code: "DayRollover" });

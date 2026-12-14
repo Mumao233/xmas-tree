@@ -1,5 +1,7 @@
 # tree.mumao.cc 生产上线手册
 
+已运行至 `0008` 的站点单独升级管理后台时，见[管理后台操作及升级说明](docs/admin-console.md)。先备份并应用 `0009_admin_console.sql`，再发布使用新表的 Worker。后台沿用现有 `ADMIN_TOKEN`。
+
 公开地址为 **https://tree.mumao.cc**。阿里云 DNS 将访客引到现有 ECS，独立 Nginx 站点通过 HTTPS 访问 **origin-tree.senory.cn**。后者是 Cloudflare Free 权威区域 `senory.cn` 内已绑定到 Worker `xmas-tree` 的 Custom Domain。邮件、二维码、分享链接、canonical 和主人链接继续使用 `SITE_URL=https://tree.mumao.cc`。主站 `mumao.cc` 有自己的站点配置。
 
 本人报告从 ECS 探测上游 **30/30 次收到预期的 503，平均总耗时约 1.3 秒，P95 约 2.6 秒**。这记录了当次到维护入口的 DNS、TLS 和 HTTP 可达性。上线验收另测鉴权后的 API、静态文件、真实 Nginx 和访客网络。
